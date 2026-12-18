@@ -225,6 +225,10 @@ impl Value {
         }
     }
 
+    /// CIL `add`. Named for the CIL opcode, not `std::ops::Add`; the operator
+    /// traits are intentionally not implemented because promotion/overflow
+    /// rules differ from Rust's.
+    #[allow(clippy::should_implement_trait)]
     pub fn add(self, other: Value) -> Result<Value> {
         let kind_a = self.clone();
         match self.numeric_pair(&other)? {
@@ -232,6 +236,7 @@ impl Value {
             NumPair::Floats(a, b) => Ok(kind_a.float_result(&other, a + b)),
         }
     }
+    #[allow(clippy::should_implement_trait)]
     pub fn sub(self, other: Value) -> Result<Value> {
         let kind_a = self.clone();
         match self.numeric_pair(&other)? {
@@ -239,6 +244,7 @@ impl Value {
             NumPair::Floats(a, b) => Ok(kind_a.float_result(&other, a - b)),
         }
     }
+    #[allow(clippy::should_implement_trait)]
     pub fn mul(self, other: Value) -> Result<Value> {
         let kind_a = self.clone();
         match self.numeric_pair(&other)? {
@@ -246,6 +252,7 @@ impl Value {
             NumPair::Floats(a, b) => Ok(kind_a.float_result(&other, a * b)),
         }
     }
+    #[allow(clippy::should_implement_trait)]
     pub fn div(self, other: Value) -> Result<Value> {
         let kind_a = self.clone();
         match self.numeric_pair(&other)? {
@@ -282,6 +289,7 @@ impl Value {
             None => Err(Error::runtime("div.un on floats")),
         }
     }
+    #[allow(clippy::should_implement_trait)]
     pub fn rem(self, other: Value) -> Result<Value> {
         let kind_a = self.clone();
         match self.numeric_pair(&other)? {
@@ -333,6 +341,7 @@ impl Value {
             .ok_or_else(|| Error::runtime("xor on non-integers"))?;
         Ok(kind_a.int_result(&other, a ^ b))
     }
+    #[allow(clippy::should_implement_trait)]
     pub fn shl(self, other: Value) -> Result<Value> {
         let kind_a = self.clone();
         let (a, b) = self
@@ -341,6 +350,7 @@ impl Value {
         let bits: u32 = if matches!(kind_a, Value::I8(_)) { 63 } else { 31 };
         Ok(kind_a.int_result(&other, a.wrapping_shl((b as u32) & bits)))
     }
+    #[allow(clippy::should_implement_trait)]
     pub fn shr(self, other: Value) -> Result<Value> {
         let kind_a = self.clone();
         let (a, b) = self

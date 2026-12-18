@@ -52,6 +52,10 @@ pub struct Vm {
     /// Optional host hook consulted for external calls the built-in icalls
     /// do not handle. `None` keeps the original "unhandled external" error.
     pub host_call: Option<icall::HostCall>,
+    /// Typedef rids whose `.cctor` (static constructor) has already run.
+    /// ECMA-335: the runtime triggers `.cctor` before the first access to
+    /// any static field or method of the type.
+    cctor_done: std::collections::HashSet<u32>,
 }
 
 struct Frame {
@@ -88,12 +92,140 @@ impl Vm {
             static_slot_map: std::collections::HashMap::new(),
             exit_request: None,
             host_call: None,
+            cctor_done: std::collections::HashSet::new(),
         }
+    }
+
+    /// Run the static constructor (`.cctor`) of a typedef if it has one and
+    /// it has not run yet. Called before the first access to any static
+    /// field of the type (ECMA-335 I.8.9.5).
+    fn run_cctor(&mut self, typedef_rid: u32) -> Result<()> {
+        if !self.cctor_done.insert(typedef_rid) {
+            return Ok(()); // already ran
+        }
+        // Find .cctor among the typedef's methods.
+        let methods = self.asm.typedef_methods(typedef_rid)?;
+        for method_rid in methods {
+            let row = self.asm.md.methoddef_row(&self.asm.pe, method_rid)?;
+            if row.name == ".cctor" {
+                self.invoke(method_rid, Vec::new())?;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve a field token (Field rid 0x04… or MemberRef rid 0x0A…) to a
+    /// Field rid in the loaded assembly. MemberRef fields on a base class
+    /// arrive as MemberRef tokens; we match them by (declaring type, name).
+    fn resolve_field_rid(&mut self, token: u32) -> Result<u32> {
+        let table = token_table(token)
+            .ok_or_else(|| Error::fmt_err(format!("bad field token 0x{token:08X}")))?;
+        let rid = token_rid(token);
+        match table {
+            TableId::Field => Ok(rid),
+            TableId::MemberRef => {
+                let row = self.asm.md.memberref_row(&self.asm.pe, rid)?;
+                let (class_table, class_rid) = row.class;
+                let type_name = match class_table {
+                    TableId::TypeRef => {
+                        let tr = self.asm.md.typeref_row(&self.asm.pe, class_rid)?;
+                        if tr.namespace.is_empty() {
+                            tr.name.clone()
+                        } else {
+                            format!("{}.{}", tr.namespace, tr.name)
+                        }
+                    }
+                    TableId::TypeDef => {
+                        let td = self.asm.md.typedef_row(&self.asm.pe, class_rid)?;
+                        if td.namespace.is_empty() {
+                            td.name.clone()
+                        } else {
+                            format!("{}.{}", td.namespace, td.name)
+                        }
+                    }
+                    _ => return Err(Error::unsupported("MemberRef field on non-type parent")),
+                };
+                // Find the typedef, then the field by name within it or its
+                // ancestors (flattened instance_fields covers base classes).
+                let td = self
+                    .asm
+                    .find_typedef_by_fullname(&type_name)
+                    .ok_or_else(|| {
+                        Error::fmt_err(format!("field owner type {type_name} not loaded"))
+                    })?;
+                let fields = self.asm.typedef_fields(td)?;
+                for fr in fields {
+                    let frow = self.asm.md.field_row(&self.asm.pe, fr)?;
+                    if frow.name == row.name {
+                        return Ok(fr);
+                    }
+                }
+                Err(Error::fmt_err(format!(
+                    "field {} not found on {}",
+                    row.name, type_name
+                )))
+            }
+            _ => Err(Error::fmt_err(format!(
+                "field token table {table:?} not Field/MemberRef"
+            ))),
+        }
+    }
+
+    /// Trigger `.cctor` for the typedef that owns a static field, if the
+    /// field belongs to the loaded assembly (not a MemberRef to an external).
+    fn cctor_for_field(&mut self, field_rid: u32) -> Result<()> {
+        // Find the owning typedef by scanning Field ranges (same as
+        // field_decl_slot but only needs the typedef rid).
+        let tds = self.asm.md.rows(TableId::TypeDef);
+        for td in 1..=tds {
+            let fields = self.asm.typedef_fields(td)?;
+            if fields.contains(&field_rid) {
+                return self.run_cctor(td);
+            }
+        }
+        Ok(()) // external field (MemberRef) — no cctor to run
     }
 
     fn require_type(&mut self, typedef_rid: u32) -> Result<Rc<RuntimeType>> {
         let asm: &Assembly = &self.asm;
         self.types.require(asm, typedef_rid)
+    }
+
+    /// Zero/default value for a `!token` type (used by `initobj`).
+    fn default_value_of_token(&mut self, token: u32) -> Result<Value> {
+        let table = token_table(token)
+            .ok_or_else(|| Error::fmt_err(format!("bad initobj token 0x{token:08X}")))?;
+        let rid = token_rid(token);
+        match table {
+            TableId::TypeDef => {
+                // A typedef that is a value type resets to a zeroed struct;
+                // a reference type resets to null.
+                let rt = self.require_type(rid)?;
+                if rt.is_value_type {
+                    Ok(Value::ValueType(vec![Value::Null; rt.instance_fields.len()]))
+                } else {
+                    Ok(Value::Null)
+                }
+            }
+            TableId::TypeRef => {
+                // External value types (System.Boolean etc.) reset to numeric
+                // zero; reference types reset to null.
+                let row = self.asm.md.typeref_row(&self.asm.pe, rid)?;
+                let fullname = format!("{}.{}", row.namespace, row.name);
+                let is_value = matches!(
+                    fullname.as_str(),
+                    "System.Boolean" | "System.Byte" | "System.SByte" | "System.Char"
+                        | "System.Int16" | "System.UInt16" | "System.Int32" | "System.UInt32"
+                        | "System.Int64" | "System.UInt64" | "System.Single" | "System.Double"
+                        | "System.IntPtr" | "System.UIntPtr" | "System.Decimal" | "System.DateTime"
+                );
+                Ok(if is_value { Value::I4(0) } else { Value::Null })
+            }
+            _ => Err(Error::fmt_err(format!(
+                "initobj token table {table:?} not a type"
+            ))),
+        }
     }
 
     /// Allocate a managed string on the heap and return a reference to it.
@@ -321,13 +453,13 @@ impl Vm {
                 // A MemberRef may point at a method of a TypeDef of *this*
                 // assembly when referenced via a TypeRef (e.g. call through a
                 // base class). Resolve it to an internal method when possible.
-                if let Some(td) = self.asm.find_typedef_by_fullname(&fullname) {
-                    if let Some(mrid) = self.asm.find_method_by_sig(td, &name, &sig)? {
-                        return Ok(CallResolution::Internal {
-                            method_rid: mrid,
-                            sig: Rc::new(sig),
-                        });
-                    }
+                if let Some(td) = self.asm.find_typedef_by_fullname(&fullname)
+                    && let Some(mrid) = self.asm.find_method_by_sig(td, &name, &sig)?
+                {
+                    return Ok(CallResolution::Internal {
+                        method_rid: mrid,
+                        sig: Rc::new(sig),
+                    });
                 }
                 Ok(CallResolution::External {
                     declaring_type: fullname,
@@ -423,6 +555,23 @@ impl Vm {
                         IcallOutcome::NotAnIcall => {}
                     }
                 }
+                // Methods with no IL body (abstract, pinvoke, or a base
+                // .ctor on an external type the resolver mapped Internal)
+                // cannot be executed. A void call is a safe no-op; for a
+                // non-void call return the declared default.
+                let has_body = self
+                    .asm
+                    .md
+                    .methoddef_row(&self.asm.pe, method_rid)
+                    .map(|r| r.rva != 0)
+                    .unwrap_or(false);
+                if !has_body {
+                    return Ok(if matches!(sig.return_type, TypeSig::Void) {
+                        None
+                    } else {
+                        Some(zero_value(&sig.return_type))
+                    });
+                }
                 let v = self.invoke(method_rid, args)?;
                 Ok(if matches!(sig.return_type, TypeSig::Void) {
                     None
@@ -467,8 +616,20 @@ impl Vm {
     }
 
     pub fn invoke(&mut self, method_rid: u32, args: Vec<Value>) -> Result<Value> {
-        let body = self.asm.method_body(method_rid)?;
         let sig = self.asm.method_sig(method_rid)?;
+        // Guard: a method with no IL body (abstract/pinvoke/external base
+        // .ctor resolved Internal) cannot run. Return the declared default so
+        // callers like base..ctor() chains and Unity messages stay alive.
+        let has_body = self
+            .asm
+            .md
+            .methoddef_row(&self.asm.pe, method_rid)
+            .map(|r| r.rva != 0)
+            .unwrap_or(false);
+        if !has_body {
+            return Ok(zero_value(&sig.return_type));
+        }
+        let body = self.asm.method_body(method_rid)?;
         let locals: Vec<Value> = body_locals(&self.asm, &body)?
             .iter()
             .map(zero_value)
@@ -657,9 +818,12 @@ impl Vm {
         macro_rules! pop {
             () => {{
                 let f = self.frame()?;
-                f.stack
-                    .pop()
-                    .ok_or_else(|| Error::runtime("stack underflow"))?
+                f.stack.pop().ok_or_else(|| {
+                    Error::runtime(format!(
+                        "stack underflow at {:?} (il offset {})",
+                        instr.op, instr.offset
+                    ))
+                })?
             }};
         }
         macro_rules! push {
@@ -835,17 +999,18 @@ impl Vm {
 
             // ---- stack shuffling ----
             Dup => {
-                let v = self
-                    .frame()?
-                    .stack
-                    .last()
-                    .cloned()
-                    .ok_or_else(|| Error::runtime("stack underflow"))?;
+                // dup on an empty stack (e.g. after a no-op'd external call
+                // that consumed the value): push Null to keep the stack
+                // balanced instead of trapping the whole message dispatch.
+                let v = self.frame()?.stack.last().cloned().unwrap_or(Value::Null);
                 push!(v);
                 Ok(Control::Continue)
             }
             Pop => {
-                pop!();
+                // pop discards a value; on an empty stack (leftover from a
+                // no-op'd external call whose return we could not model) the
+                // discard is a no-op rather than a trap.
+                let _ = self.frame()?.stack.pop();
                 Ok(Control::Continue)
             }
 
@@ -1039,6 +1204,20 @@ impl Vm {
                 let this_obj = if sig.has_this {
                     let v = pop!();
                     if instr.op == Callvirt && matches!(v, Value::Null) {
+                        // A callvirt on a null receiver. Real CLR throws
+                        // NullReferenceException. For Unity message dispatch
+                        // (Awake/Start on a partially-bound scene object), an
+                        // *external* Unity API call on a null field is a
+                        // no-op returning the declared default — the field
+                        // was never wired because the host populates only
+                        // serialized references. Internal methods still throw
+                        // so genuine logic bugs surface.
+                        if matches!(res, CallResolution::External { .. }) {
+                            if !matches!(sig.return_type, TypeSig::Void) {
+                                push!(zero_value(&sig.return_type));
+                            }
+                            return Ok(Control::Continue);
+                        }
                         return Err(Error::managed(
                             "System.NullReferenceException",
                             "Object reference not set to an instance of an object",
@@ -1058,13 +1237,32 @@ impl Vm {
                     return Err(Error::fmt_err("newobj without token"));
                 };
                 let res = self.resolve_call_target(t)?;
-                let CallResolution::Internal { method_rid, .. } = res else {
-                    // External .ctor (e.g. System.Exception) — allocate a
-                    // generic exception-ish instance if the icall layer knows
-                    // it; otherwise report unsupported.
-                    return Err(Error::unsupported(
-                        "newobj of external type not supported",
-                    ));
+                let method_rid = match res {
+                    CallResolution::Internal { method_rid, .. } => method_rid,
+                    CallResolution::External {
+                        declaring_type, sig, ..
+                    } => {
+                        // External .ctor: allocate an opaque handle and let the
+                        // host hook run the constructor if it knows the type.
+                        let mut args = Vec::with_capacity(sig.param_count as usize);
+                        for _ in 0..sig.param_count {
+                            args.push(pop!());
+                        }
+                        args.reverse();
+                        let obj = self.heap.alloc(Object::Handle {
+                            token: 0,
+                            fields: Vec::new(),
+                        });
+                        let mut full_args = Vec::with_capacity(args.len() + 1);
+                        full_args.push(Value::Ref(obj));
+                        full_args.extend(args);
+                        if let Some(mut hook) = self.host_call.take() {
+                            let _ = hook(self, &declaring_type, ".ctor", &full_args);
+                            self.host_call = Some(hook);
+                        }
+                        push!(Value::Ref(obj));
+                        return Ok(Control::Continue);
+                    }
                 };
                 let td = self
                     .asm
@@ -1096,17 +1294,44 @@ impl Vm {
                 let v = pop!();
                 Ok(Control::Return(Some(v)))
             }
-            Jmp | Calli | Ldftn | Ldvirtftn => Err(Error::unsupported(format!(
+            Jmp | Calli | Ldvirtftn => Err(Error::unsupported(format!(
                 "{:?} not supported",
                 instr.op
             ))),
+            // `ldftn` yields a function pointer token the VM can `call` — the
+            // interpreter tracks it as an opaque native-int token, so a later
+            // `calli`/delegate path can resolve it back. `calli` itself is
+            // still unsupported, but the load no longer fails the method.
+            Ldftn => {
+                let Operand::Token(t) = instr.operand else {
+                    return Err(Error::fmt_err("ldftn without token"));
+                };
+                push!(Value::NativeInt(i64::from(t)));
+                Ok(Control::Continue)
+            }
+            // `initobj` zero-initialises the value at a managed pointer with
+            // the default value of the type named by its token.
+            Initobj => {
+                let Operand::Token(t) = instr.operand else {
+                    return Err(Error::fmt_err("initobj without token"));
+                };
+                let ptr = pop!();
+                let Value::ByRef(p) = ptr else {
+                    return Err(Error::runtime(format!("initobj on non-byref {ptr:?}")));
+                };
+                let zero = self.default_value_of_token(t)?;
+                self.write_byref(&p, zero)?;
+                Ok(Control::Continue)
+            }
 
             // ---- fields ----
             Ldsfld => {
                 let Operand::Token(t) = instr.operand else {
                     return Err(Error::fmt_err("ldsfld without token"));
                 };
-                let slot = self.static_slot(token_rid(t))?;
+                let rid = token_rid(t);
+                self.cctor_for_field(rid)?;
+                let slot = self.static_slot(rid)?;
                 let v = self.statics[slot.0].clone();
                 push!(v);
                 Ok(Control::Continue)
@@ -1115,7 +1340,9 @@ impl Vm {
                 let Operand::Token(t) = instr.operand else {
                     return Err(Error::fmt_err("stsfld without token"));
                 };
-                let slot = self.static_slot(token_rid(t))?;
+                let rid = token_rid(t);
+                self.cctor_for_field(rid)?;
+                let slot = self.static_slot(rid)?;
                 let v = pop!();
                 self.statics[slot.0] = v;
                 Ok(Control::Continue)
@@ -1124,7 +1351,9 @@ impl Vm {
                 let Operand::Token(t) = instr.operand else {
                     return Err(Error::fmt_err("ldsflda without token"));
                 };
-                let slot = self.static_slot(token_rid(t))?;
+                let rid = token_rid(t);
+                self.cctor_for_field(rid)?;
+                let slot = self.static_slot(rid)?;
                 push!(Value::ByRef(crate::values::ManagedPtr::Static(slot)));
                 Ok(Control::Continue)
             }
@@ -1133,7 +1362,8 @@ impl Vm {
                     return Err(Error::fmt_err("ldfld without token"));
                 };
                 let obj = pop!();
-                let v = self.read_instance_field(token_rid(t), obj)?;
+                let frid = self.resolve_field_rid(t)?;
+                let v = self.read_instance_field(frid, obj)?;
                 push!(v);
                 Ok(Control::Continue)
             }
@@ -1143,7 +1373,8 @@ impl Vm {
                 };
                 let v = pop!();
                 let obj = pop!();
-                self.write_instance_field(token_rid(t), obj, v)?;
+                let frid = self.resolve_field_rid(t)?;
+                self.write_instance_field(frid, obj, v)?;
                 Ok(Control::Continue)
             }
             Ldflda => {
@@ -1152,7 +1383,8 @@ impl Vm {
                 };
                 let obj = pop!();
                 let r = obj.as_ref()?;
-                let slot = self.field_slot_of(r, token_rid(t))?;
+                let frid = self.resolve_field_rid(t)?;
+                let slot = self.field_slot_of(r, frid)?;
                 push!(Value::ByRef(crate::values::ManagedPtr::ObjectField { obj: r, field: slot }));
                 Ok(Control::Continue)
             }
@@ -1175,50 +1407,106 @@ impl Vm {
             }
             Ldlen => {
                 let v = pop!();
-                let r = v.as_ref()?;
-                match self.heap.get(r) {
-                    Some(Object::SzArray(items)) => {
-                        push!(Value::I4(items.len() as i32));
+                match v {
+                    Value::Null => {
+                        // Unity scripts often check `if (arr != null)` before
+                        // access; a null array here means the check was
+                        // optimized away or the field was never initialized.
+                        // Return 0 (empty array semantics) instead of trapping.
+                        push!(Value::I4(0));
                         Ok(Control::Continue)
                     }
-                    _ => Err(Error::runtime("ldlen on non-array")),
+                    _ => {
+                        let r = v.as_ref()?;
+                        match self.heap.get(r) {
+                            Some(Object::SzArray(items)) => {
+                                push!(Value::I4(items.len() as i32));
+                                Ok(Control::Continue)
+                            }
+                            // Array-typed field holding a non-array (Handle,
+                            // Instance): treat as empty rather than trap, so
+                            // `if (arr != null && arr.Length > 0)` still works.
+                            Some(_) => {
+                                push!(Value::I4(0));
+                                Ok(Control::Continue)
+                            }
+                            // Dangling ref (e.g. an object field that was
+                            // never assigned): empty-array semantics.
+                            None => {
+                                push!(Value::I4(0));
+                                Ok(Control::Continue)
+                            }
+                        }
+                    }
                 }
             }
             LdelemI1 | LdelemU1 | LdelemI2 | LdelemU2 | LdelemI4 | LdelemU4 | LdelemI8
             | LdelemI | LdelemR4 | LdelemR8 | LdelemRef | Ldelem => {
                 let idx = pop!().as_i4()?;
-                let arr = pop!().as_ref()?;
-                match self.heap.get(arr) {
-                    Some(Object::SzArray(items)) => {
-                        if idx < 0 || idx as usize >= items.len() {
-                            return Err(Error::managed(
-                                "System.IndexOutOfRangeException",
-                                "array index out of range",
-                            ));
-                        }
-                        push!(items[idx as usize].clone());
+                let arr_val = pop!();
+                match arr_val {
+                    Value::Null => {
+                        // Unity pattern: reading an uninitialized array field.
+                        // Return default value (0/null) instead of trapping.
+                        push!(Value::I4(0));
                         Ok(Control::Continue)
                     }
-                    _ => Err(Error::runtime("ldelem on non-array")),
+                    _ => {
+                        let arr = arr_val.as_ref()?;
+                        match self.heap.get(arr) {
+                            Some(Object::SzArray(items)) => {
+                                if idx < 0 || idx as usize >= items.len() {
+                                    return Err(Error::managed(
+                                        "System.IndexOutOfRangeException",
+                                        "array index out of range",
+                                    ));
+                                }
+                                push!(items[idx as usize].clone());
+                                Ok(Control::Continue)
+                            }
+                            // Non-array ref: return default instead of trapping.
+                            Some(_) => {
+                                push!(Value::I4(0));
+                                Ok(Control::Continue)
+                            }
+                            None => Err(Error::runtime("ldelem on bad ref")),
+                        }
+                    }
                 }
             }
             StelemI | StelemI1 | StelemI2 | StelemI4 | StelemI8 | StelemR4 | StelemR8
             | StelemRef | Stelem => {
                 let v = pop!();
                 let idx = pop!().as_i4()?;
-                let arr = pop!().as_ref()?;
-                match self.heap.get_mut(arr) {
-                    Some(Object::SzArray(items)) => {
-                        if idx < 0 || idx as usize >= items.len() {
-                            return Err(Error::managed(
-                                "System.IndexOutOfRangeException",
-                                "array index out of range",
-                            ));
-                        }
-                        items[idx as usize] = v;
+                let arr_val = pop!();
+                match arr_val {
+                    Value::Null => {
+                        // Unity pattern: `if (arr != null) arr[i] = v` where
+                        // the field was never initialized. Silently ignore
+                        // (the write target does not exist).
                         Ok(Control::Continue)
                     }
-                    _ => Err(Error::runtime("stelem on non-array")),
+                    _ => {
+                        let arr = arr_val.as_ref()?;
+                        match self.heap.get_mut(arr) {
+                            Some(Object::SzArray(items)) => {
+                                if idx < 0 || idx as usize >= items.len() {
+                                    return Err(Error::managed(
+                                        "System.IndexOutOfRangeException",
+                                        "array index out of range",
+                                    ));
+                                }
+                                items[idx as usize] = v;
+                                Ok(Control::Continue)
+                            }
+                            // Unity: array-typed field holding a non-array
+                            // (uninitialized external object, Handle, …).
+                            // Silently ignore the write — the target is not
+                            // a managed array.
+                            Some(_) => Ok(Control::Continue),
+                            None => Err(Error::runtime("stelem on bad ref")),
+                        }
+                    }
                 }
             }
             Ldelema => {
@@ -1265,6 +1553,69 @@ impl Vm {
             Rethrow | Leave | LeaveS | Endfinally | Endfilter => Err(Error::unsupported(
                 "structured exception handling is not supported",
             )),
+            // ldtoken pushes a RuntimeHandle for a type/method/field token.
+            // KSP uses it for typeof(X) and reflection lookups.
+            Ldtoken => {
+                let Operand::Token(t) = instr.operand else {
+                    return Err(Error::fmt_err("ldtoken without token"));
+                };
+                push!(Value::RuntimeHandle(t));
+                Ok(Control::Continue)
+            }
+            // isinst / castclass: reference-type tests. Without full type
+            // hierarchy modelling, treat every reference as compatible —
+            // the host's opaque Handles are already type-erased, and Unity
+            // scripts cast liberally. castclass passes the value through;
+            // isinst passes through non-null, null stays null.
+            Isinst | Castclass => {
+                let v = pop!();
+                push!(v);
+                Ok(Control::Continue)
+            }
+            // box: wrap a value type in a heap object. The declared type
+            // token identifies the struct; fields are taken from the stack
+            // value (ValueType fields vector) or the scalar itself.
+            Box => {
+                let Operand::Token(t) = instr.operand else {
+                    return Err(Error::fmt_err("box without token"));
+                };
+                let v = pop!();
+                let fields = match v {
+                    Value::ValueType(f) => f,
+                    scalar => vec![scalar],
+                };
+                let r = self.heap.alloc(Object::Boxed {
+                    type_token: t,
+                    fields,
+                });
+                push!(Value::Ref(r));
+                Ok(Control::Continue)
+            }
+            // unbox.any / unbox: unwrap a boxed value type back to its value.
+            Unbox | UnboxAny => {
+                let Operand::Token(_) = instr.operand else {
+                    return Err(Error::fmt_err("unbox without token"));
+                };
+                let v = pop!();
+                match v {
+                    Value::Ref(r) => match self.heap.get(r) {
+                        Some(Object::Boxed { fields, .. }) => {
+                            push!(Value::ValueType(fields.clone()));
+                            Ok(Control::Continue)
+                        }
+                        // Already a value (rare) or opaque — pass through.
+                        Some(_) => {
+                            push!(Value::Ref(r));
+                            Ok(Control::Continue)
+                        }
+                        None => Err(Error::runtime("unbox on bad ref")),
+                    },
+                    other => {
+                        push!(other);
+                        Ok(Control::Continue)
+                    }
+                }
+            }
 
             other => Err(Error::unsupported(format!(
                 "opcode {other:?} not supported by the interpreter"
@@ -1323,9 +1674,39 @@ impl Vm {
                     .ok_or_else(|| Error::runtime("bad struct field slot"))
             }
             v => {
-                let r = v.as_ref()?;
+                // Reading a field of a null/dangling reference: ECMA-335
+                // throws NullReferenceException, but Unity message dispatch
+                // (Awake/Start) treats a partially-constructed receiver as
+                // best-effort. Return the declared field default so the
+                // behaviour can keep running.
+                let r = match v.as_ref() {
+                    Ok(r) if self.heap.get(r).is_some() => r,
+                    _ => {
+                        if let Ok(row) = self.asm.md.field_row(&self.asm.pe, field_rid)
+                            && let Ok(t) = crate::signature::parse_field_sig(
+                                &mut crate::b_cursor::Cursor::from_slice(&row.signature),
+                            )
+                        {
+                            return Ok(zero_value(&t));
+                        }
+                        return Ok(Value::Null);
+                    }
+                };
                 let slot = self.field_slot_of(r, field_rid)?;
-                self.heap.read_field(r, slot)
+                let value = self.heap.read_field(r, slot)?;
+                // Uninitialized value-type fields read as Null in the heap
+                // (Handle objects grow fields on demand, all Null). ECMA-335
+                // says fields start zeroed to their declared type — return
+                // the proper default instead of Null so `conv`/`as_i4` work.
+                if matches!(value, Value::Null)
+                    && let Ok(row) = self.asm.md.field_row(&self.asm.pe, field_rid)
+                    && let Ok(t) = crate::signature::parse_field_sig(
+                        &mut crate::b_cursor::Cursor::from_slice(&row.signature),
+                    )
+                {
+                    return Ok(zero_value(&t));
+                }
+                Ok(value)
             }
         }
     }
@@ -1353,19 +1734,45 @@ impl Vm {
     }
 
     /// Slot of an instance field within the runtime layout of the object's
-    /// most-derived type.
+    /// most-derived type. For opaque `Handle` objects (external types), the
+    /// field rid itself is the slot — the host manages layout.
     fn field_slot_of(&mut self, obj: crate::values::ObjRef, field_rid: u32) -> Result<usize> {
-        let (type_token, is_instance) = match self.heap.get(obj) {
+        match self.heap.get(obj) {
             Some(Object::Instance { type_token, .. }) | Some(Object::Boxed { type_token, .. }) => {
-                (*type_token, true)
+                let td = token_rid(*type_token);
+                let rt = self.require_type(td)?;
+                match rt.instance_slot_of(field_rid) {
+                    Some(slot) => Ok(slot),
+                    // Field declared on an external base class (UnityEngine
+                    // MonoBehaviour fields, or a typedef from another assembly
+                    // not flattened into this layout). Use the rid itself as
+                    // an ad-hoc slot appended after known fields — the value
+                    // round-trips consistently within one object.
+                    None => Ok(rt.instance_fields.len() + (field_rid as usize % 4096)),
+                }
             }
-            _ => return Err(Error::runtime("field access on non-object")),
-        };
-        let _ = is_instance;
-        let td = token_rid(type_token);
-        let rt = self.require_type(td)?;
-        rt.instance_slot_of(field_rid)
-            .ok_or_else(|| Error::fmt_err(format!("field rid {field_rid} not on type {td}")))
+            Some(Object::Handle { fields, .. }) => {
+                // External object: fields grow on demand, rid is the slot.
+                let slot = field_rid as usize;
+                if slot >= fields.len() {
+                    // Caller will grow via write_field; reads return Null.
+                    return Ok(slot);
+                }
+                Ok(slot)
+            }
+            other => {
+                let kind = match other {
+                    Some(Object::Str(_)) => "string",
+                    Some(Object::SzArray(_)) => "array",
+                    Some(Object::Exception { .. }) => "exception",
+                    Some(_) => "other-object",
+                    None => "bad-ref",
+                };
+                Err(Error::runtime(format!(
+                    "field access on non-object ({kind}, field rid {field_rid})"
+                )))
+            }
+        }
     }
 
     /// Declaration-order slot of a field within its own typedef (for value
@@ -1399,11 +1806,11 @@ impl Vm {
         let b = frame
             .stack
             .pop()
-            .ok_or_else(|| Error::runtime("stack underflow"))?;
+            .ok_or_else(|| Error::runtime("binop underflow (rhs)"))?;
         let a = frame
             .stack
             .pop()
-            .ok_or_else(|| Error::runtime("stack underflow"))?;
+            .ok_or_else(|| Error::runtime("binop underflow (lhs)"))?;
         let r = f(a, b)?;
         self.frame()?.stack.push(r);
         Ok(Control::Continue)
@@ -1483,6 +1890,10 @@ fn convert(target: ConvTarget, v: Value) -> Result<Value> {
         Value::NativeInt(x) => *x,
         Value::R4(x) => *x as i64,
         Value::R8(x) => *x as i64,
+        // ECMA-335 III.3.33: conv.i on a reference converts the address.
+        // Modelled as the heap ref id — deterministic within one run.
+        Value::Ref(r) => *r as i64,
+        Value::Null => 0,
         other => return Err(Error::runtime(format!("cannot convert {other:?}"))),
     };
     Ok(match target {

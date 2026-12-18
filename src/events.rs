@@ -27,13 +27,14 @@ pub enum Event {
     EngineError { kind: String, message: String },
 }
 
+#[derive(Default)]
 pub struct EventLog {
     pub events: Vec<Event>,
 }
 
 impl EventLog {
     pub fn new() -> Self {
-        EventLog { events: Vec::new() }
+        Self::default()
     }
     pub fn push(&mut self, e: Event) {
         self.events.push(e);

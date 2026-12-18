@@ -184,8 +184,7 @@ impl MetadataFile {
         };
         let mut offset = t.pos();
         let mut table_layouts = Vec::new();
-        for bit in 0..TABLE_COUNT {
-            let rows = row_counts[bit];
+        for (bit, &rows) in row_counts.iter().enumerate() {
             if rows == 0 {
                 continue;
             }
@@ -377,7 +376,7 @@ impl MetadataFile {
             .map_err(|_| Error::fmt_err(format!("invalid UTF-8 in #Strings at 0x{index:X}")))
     }
 
-    pub fn heap_blob<'a>(&self, pe: &'a PeImage, index: u32) -> Result<Vec<u8>> {
+    pub fn heap_blob(&self, pe: &PeImage, index: u32) -> Result<Vec<u8>> {
         if index == 0 {
             return Ok(Vec::new());
         }

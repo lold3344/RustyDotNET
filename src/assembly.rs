@@ -151,10 +151,11 @@ impl Assembly {
                 continue;
             }
             let mut c = Cursor::from_slice(&row.signature);
-            if let Ok(ms) = parse_method_sig(&mut c) {
-                if ms.param_count == sig.param_count && ms.param_types == sig.param_types {
-                    return Ok(Some(m));
-                }
+            if let Ok(ms) = parse_method_sig(&mut c)
+                && ms.param_count == sig.param_count
+                && ms.param_types == sig.param_types
+            {
+                return Ok(Some(m));
             }
         }
         Ok(None)
@@ -265,6 +266,7 @@ pub struct RuntimeType {
 }
 
 /// Loaded type universe for one assembly.
+#[derive(Default)]
 pub struct TypeSpace {
     pub types_by_typedef: HashMap<u32, std::rc::Rc<RuntimeType>>,
     pub types_by_name: HashMap<String, std::rc::Rc<RuntimeType>>,
@@ -272,10 +274,7 @@ pub struct TypeSpace {
 
 impl TypeSpace {
     pub fn new() -> TypeSpace {
-        TypeSpace {
-            types_by_typedef: HashMap::new(),
-            types_by_name: HashMap::new(),
-        }
+        TypeSpace::default()
     }
 
     /// Get or build a RuntimeType by TypeDef rid.

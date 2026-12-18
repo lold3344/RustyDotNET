@@ -24,8 +24,10 @@ pub enum Object {
     /// pointer into `fields` (see `ManagedPtr::ObjectField`), so reads and
     /// writes through that pointer must work on `Boxed` as well.
     Boxed { type_token: u32, fields: Vec<Value> },
-    /// CorLib-like opaque handle for RuntimeType / RuntimeMethodHandle etc.
-    Handle { token: u32 },
+    /// Opaque handle for external types (UnityEngine.*, RuntimeType, …).
+    /// `token` is host-assigned identity; `fields` allows the interpreter to
+    /// store field state on host-created objects (e.g. after external .ctor).
+    Handle { token: u32, fields: Vec<Value> },
     /// Exception object (message + type token) - also used for uncaught throws.
     Exception { type_name: String, message: String },
 }
@@ -38,17 +40,21 @@ impl Object {
         }
     }
 
-    /// Field storage shared by class instances and boxed value types.
+    /// Field storage shared by class instances, boxed value types, and handles.
     pub fn fields(&self) -> Option<&Vec<Value>> {
         match self {
-            Object::Instance { fields, .. } | Object::Boxed { fields, .. } => Some(fields),
+            Object::Instance { fields, .. }
+            | Object::Boxed { fields, .. }
+            | Object::Handle { fields, .. } => Some(fields),
             _ => None,
         }
     }
 
     pub fn fields_mut(&mut self) -> Option<&mut Vec<Value>> {
         match self {
-            Object::Instance { fields, .. } | Object::Boxed { fields, .. } => Some(fields),
+            Object::Instance { fields, .. }
+            | Object::Boxed { fields, .. }
+            | Object::Handle { fields, .. } => Some(fields),
             _ => None,
         }
     }
@@ -58,11 +64,17 @@ pub struct Heap {
     objects: Vec<Option<Object>>, // index 0 == null
 }
 
-impl Heap {
-    pub fn new() -> Self {
+impl Default for Heap {
+    fn default() -> Self {
         Heap {
             objects: vec![None], // slot 0 is null
         }
+    }
+}
+
+impl Heap {
+    pub fn new() -> Self {
+        Self::default()
     }
 
     pub fn alloc(&mut self, obj: Object) -> ObjRef {
@@ -81,18 +93,21 @@ impl Heap {
         self.objects.get_mut(r as usize).and_then(|o| o.as_mut())
     }
 
-    /// Read a field of an `Instance` or `Boxed` object.
+    /// Read a field of an `Instance`, `Boxed`, or `Handle` object.
+    /// Handle slots beyond the current length read as Null (uninitialized).
     pub fn read_field(&self, r: ObjRef, slot: usize) -> Result<Value> {
         let obj = self
             .get(r)
             .ok_or_else(|| Error::runtime(format!("bad object ref {r}")))?;
-        obj.fields()
+        Ok(obj
+            .fields()
             .and_then(|f| f.get(slot))
             .cloned()
-            .ok_or_else(|| Error::runtime(format!("bad field slot {slot} on ref {r}")))
+            .unwrap_or(Value::Null))
     }
 
-    /// Write a field of an `Instance` or `Boxed` object.
+    /// Write a field of an `Instance`, `Boxed`, or `Handle` object.
+    /// Handle fields grow on demand (external types have no fixed layout).
     pub fn write_field(&mut self, r: ObjRef, slot: usize, v: Value) -> Result<()> {
         let obj = self
             .get_mut(r)
@@ -100,10 +115,10 @@ impl Heap {
         let fields = obj
             .fields_mut()
             .ok_or_else(|| Error::runtime("object has no field storage"))?;
-        let cell = fields
-            .get_mut(slot)
-            .ok_or_else(|| Error::runtime(format!("bad field slot {slot} on ref {r}")))?;
-        *cell = v;
+        if slot >= fields.len() {
+            fields.resize(slot + 1, Value::Null);
+        }
+        fields[slot] = v;
         Ok(())
     }
 
