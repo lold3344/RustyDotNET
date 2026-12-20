@@ -4,14 +4,14 @@ Guidance for AI agents working in this repository.
 
 ## What this is
 
-A pure-Rust, zero-dependency .NET (CLR/CIL) interpreter built against
-ECMA-335. It executes simple assemblies and disassembles/inspects any
-managed PE. **Not a CLR** — no GC, no generics, no P/Invoke, no EH execution.
+A pure-Rust .NET (CLR/CIL) interpreter built against ECMA-335. It executes
+managed assemblies and disassembles/inspects managed PE files. **Not a CLR**:
+no GC, no JIT, no P/Invoke, and incomplete CIL/framework compatibility.
 
 ## Commands
 
 ```sh
-cargo test                    # 17 tests, must stay green
+cargo test --all-targets      # 18 tests, must stay green
 cargo check --all-targets     # must be warning-free
 cargo clippy --all-targets    # ~15 known stylistic lints (Default impls etc.)
 cargo run --bin rustydotnet -- run tests/fixtures/hello.dll   # smoke test

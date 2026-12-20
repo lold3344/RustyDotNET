@@ -1,19 +1,18 @@
 # rustydotnet
 
 An experimental .NET (CLR/CIL) interpreter written in pure Rust against
-ECMA-335. It runs the entry point of *simple* assemblies (arithmetic,
-strings, arrays, basic classes) via internal calls for
-`System.Console` / `Math` / `String` / `Environment`, and can disassemble
-and inspect any managed PE.
+ECMA-335. It runs managed assemblies through a growing CIL implementation,
+provides selected BCL internal calls, and can disassemble and inspect managed
+PE files.
 
-**It is not a CLR**: no GC (the heap only grows), no JIT, no generics
-instantiation, no P/Invoke, no EH handling during execution.
+**It is not a CLR**: no GC (the heap only grows), no JIT, no P/Invoke, and
+incomplete framework and CIL compatibility.
 
 ## Status
 
-Core execution works for simple assemblies. `tests/fixtures/hello.dll`
-(a real dotnet-SDK build) runs end-to-end: `Main` prints to stdout and the
-managed exit code is reported. 17 tests, all green.
+The `tests/fixtures/hello.dll` end-to-end fixture runs: `Main` prints to
+stdout and the managed exit code is reported. Current repository verification:
+18 Rust tests pass (`cargo test --all-targets`).
 
 ## Install / build
 
@@ -102,7 +101,8 @@ for ev in &vm.events.events { /* Stdout / Stderr / Trace / Exit / ... */ }
 
 ## Limits
 
-- Simple assemblies only: no generics, delegates, EH execution, reflection.
+- Many framework methods and CIL combinations remain unsupported; unsupported
+  calls return explicit errors rather than providing full CLR behavior.
 - Heap never collects; `max-instr` is the guardrail.
 - Parser rejects malformed input with typed errors rather than guessing
   (strict #Strings/#US/#Blob bounds, reserved-table rejection, validated
