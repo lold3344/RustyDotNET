@@ -108,18 +108,15 @@ impl MetadataFile {
             if end >= data.len() {
                 return Err(Error::fmt_err("unterminated stream name in metadata root"));
             }
-            let name: String = data[name_start..end]
-                .iter()
-                .map(|&b| b as char)
-                .collect();
+            let name: String = data[name_start..end].iter().map(|&b| b as char).collect();
             let padded = (end + 1 + 3) & !3;
             if padded > data.len() {
                 return Err(Error::fmt_err("stream header name out of range"));
             }
             c.seek(padded);
-            let span_end = offset.checked_add(size).ok_or_else(|| {
-                Error::fmt_err(format!("stream {name} offset+size overflows"))
-            })?;
+            let span_end = offset
+                .checked_add(size)
+                .ok_or_else(|| Error::fmt_err(format!("stream {name} offset+size overflows")))?;
             if span_end > data.len() {
                 return Err(Error::fmt_err(format!(
                     "stream {name} (offset 0x{offset:X}, size 0x{size:X}) out of range"
@@ -128,7 +125,8 @@ impl MetadataFile {
             streams_info.insert(name, (offset, size));
         }
 
-        let get = |name: &str| -> (usize, usize) { streams_info.get(name).copied().unwrap_or((0, 0)) };
+        let get =
+            |name: &str| -> (usize, usize) { streams_info.get(name).copied().unwrap_or((0, 0)) };
         // The tables stream may be called #~ (normal) or #- (uncompressed, EnC).
         let (tables_rel, _tables_size) = {
             let (o, s) = get("#~");
@@ -193,7 +191,9 @@ impl MetadataFile {
             let row_size = helper.row_size(table_id)?;
             table_layouts.push((bit as u8, offset, row_size));
             let span = row_size.checked_mul(rows as usize).ok_or_else(|| {
-                Error::fmt_err(format!("table {table_id:?} row area overflows address space"))
+                Error::fmt_err(format!(
+                    "table {table_id:?} row area overflows address space"
+                ))
             })?;
             offset = offset.checked_add(span).ok_or_else(|| {
                 Error::fmt_err(format!("table {table_id:?} offset overflows address space"))
@@ -293,26 +293,14 @@ impl MetadataFile {
     /// same width `LayoutHelper::heap_guid` used for sizing.
     #[allow(dead_code)]
     fn guid_index_size(&self) -> usize {
-        if self.guid_wide {
-            4
-        } else {
-            2
-        }
+        if self.guid_wide { 4 } else { 2 }
     }
 
     fn str_index_size(&self) -> usize {
-        if self.str_wide {
-            4
-        } else {
-            2
-        }
+        if self.str_wide { 4 } else { 2 }
     }
     fn blob_index_size(&self) -> usize {
-        if self.blob_wide {
-            4
-        } else {
-            2
-        }
+        if self.blob_wide { 4 } else { 2 }
     }
 
     fn table_idx_size(&self, table: TableId) -> usize {
@@ -346,7 +334,13 @@ impl MetadataFile {
     }
 
     /// Absolute file offset of a heap entry, checked against the heap size.
-    fn heap_entry_offset(&self, heap_start: usize, heap_size: usize, index: u32, name: &str) -> Result<usize> {
+    fn heap_entry_offset(
+        &self,
+        heap_start: usize,
+        heap_size: usize,
+        index: u32,
+        name: &str,
+    ) -> Result<usize> {
         if index as usize >= heap_size {
             return Err(Error::fmt_err(format!(
                 "index 0x{index:X} out of {name} range (size 0x{heap_size:X})"
@@ -361,7 +355,8 @@ impl MetadataFile {
         if index == 0 {
             return Ok(String::new());
         }
-        let off = self.heap_entry_offset(self.strings_offset, self.strings_size, index, "#Strings")?;
+        let off =
+            self.heap_entry_offset(self.strings_offset, self.strings_size, index, "#Strings")?;
         let bytes = pe
             .data
             .get(off..)
@@ -480,6 +475,22 @@ impl MetadataFile {
             name,
             signature,
         })
+    }
+
+    /// RVA of a `[fieldrva]` static field's initial data (ECMA-335 II.16.3).
+    /// Returns `Some(rva)` for fields that carry one, `None` otherwise.
+    /// Used by `RuntimeHelpers::InitializeArray`.
+    pub fn field_rva(&self, pe: &PeImage, field_rid: u32) -> Option<u32> {
+        let rows = self.rows(TableId::FieldRva);
+        for rid in 1..=rows {
+            let mut c = self.cursor_at(pe, TableId::FieldRva, rid).ok()?;
+            let rva = c.read_u32().ok()?;
+            let fid = self.read_table_idx(pe, &mut c, TableId::Field).ok()?;
+            if fid == field_rid {
+                return Some(rva);
+            }
+        }
+        None
     }
 
     pub fn methoddef_row(&self, pe: &PeImage, rid: u32) -> Result<MethodDefRow> {
@@ -694,7 +705,7 @@ mod tests {
                 &[0u8], // #Strings: NUL only
                 &self.us_heap,
                 &[0u8; 16], // #GUID
-                &[0u8], // #Blob
+                &[0u8],     // #Blob
             ];
 
             let mut padded_names: Vec<Vec<u8>> = Vec::new();
@@ -764,7 +775,13 @@ mod tests {
 
     #[test]
     fn parses_minimal_metadata_wide_guid_heap() {
-        let img = fake_image(MdBuilder { heap_sizes: 0x02, ..MdBuilder::new() }.build());
+        let img = fake_image(
+            MdBuilder {
+                heap_sizes: 0x02,
+                ..MdBuilder::new()
+            }
+            .build(),
+        );
         let md = load_ok(&img);
         assert_eq!(md.rows(TableId::Module), 1);
         // Row must start right after the root header (100), the #~ header
@@ -782,14 +799,26 @@ mod tests {
     #[test]
     fn rejects_reserved_table() {
         // Table 0x2D is in the reserved range and must be rejected.
-        let img = fake_image(MdBuilder { valid: 1 | (1u64 << 0x2D), ..MdBuilder::new() }.build());
+        let img = fake_image(
+            MdBuilder {
+                valid: 1 | (1u64 << 0x2D),
+                ..MdBuilder::new()
+            }
+            .build(),
+        );
         let err = load_err(&img);
         assert!(matches!(err, Error::Format(_)), "got {err:?}");
     }
 
     #[test]
     fn rejects_huge_row_count_without_overflow() {
-        let img = fake_image(MdBuilder { module_rows: 0xFFFF_FFFF, ..MdBuilder::new() }.build());
+        let img = fake_image(
+            MdBuilder {
+                module_rows: 0xFFFF_FFFF,
+                ..MdBuilder::new()
+            }
+            .build(),
+        );
         let err = load_err(&img);
         assert!(matches!(err, Error::Format(_)), "got {err:?}");
     }
@@ -854,25 +883,13 @@ impl<'a> LayoutHelper<'a> {
     }
 
     fn heap_string(&self) -> usize {
-        if self.str_wide {
-            4
-        } else {
-            2
-        }
+        if self.str_wide { 4 } else { 2 }
     }
     fn heap_guid(&self) -> usize {
-        if self.guid_wide {
-            4
-        } else {
-            2
-        }
+        if self.guid_wide { 4 } else { 2 }
     }
     fn heap_blob(&self) -> usize {
-        if self.blob_wide {
-            4
-        } else {
-            2
-        }
+        if self.blob_wide { 4 } else { 2 }
     }
 
     fn row_size(&self, table: TableId) -> Result<usize> {
@@ -933,10 +950,9 @@ impl<'a> LayoutHelper<'a> {
             GenericParamConstraint => ti(GenericParam) + ci(TypeDefOrRef),
             Document => hb + hg + hb + hg,
             MethodDebugInformation => ti(Document) + hb,
-            LocalScope => ti(MethodDef) + ti(ImportScope) + ti(LocalVariable)
-                + ti(LocalConstant)
-                + 4
-                + 4,
+            LocalScope => {
+                ti(MethodDef) + ti(ImportScope) + ti(LocalVariable) + ti(LocalConstant) + 4 + 4
+            }
             LocalVariable => 2 + 2 + hs,
             LocalConstant => hs + hb,
             ImportScope => ti(ImportScope) + hb,
@@ -945,7 +961,7 @@ impl<'a> LayoutHelper<'a> {
             UserStrings => {
                 return Err(Error::fmt_err(
                     "#US is a heap, not a metadata table with rows",
-                ))
+                ));
             }
         })
     }

@@ -93,7 +93,11 @@ impl PeImage {
                 let n = c.read_u32()? as usize;
                 (true, n, base)
             }
-            m => return Err(Error::fmt_err(format!("bad optional header magic 0x{m:04X}"))),
+            m => {
+                return Err(Error::fmt_err(format!(
+                    "bad optional header magic 0x{m:04X}"
+                )));
+            }
         };
 
         // Data directories start after the fixed optional header part.
@@ -215,7 +219,7 @@ impl PeImage {
         let off = self
             .rva_to_offset(rva)
             .ok_or_else(|| Error::fmt_err(format!("RVA 0x{rva:X} not mapped")))?;
-        if off.checked_add(len).map_or(true, |e| e > self.data.len()) {
+        if off.checked_add(len).is_none_or(|e| e > self.data.len()) {
             return Err(Error::fmt_err("RVA read out of range"));
         }
         Ok(&self.data[off..off + len])
@@ -224,7 +228,7 @@ impl PeImage {
     /// Read `len` bytes at a file offset (used for metadata, whose offsets are
     /// relative to the metadata root which itself lives at a file offset).
     pub fn read_at_offset(&self, offset: usize, len: usize) -> Result<&[u8]> {
-        if offset.checked_add(len).map_or(true, |e| e > self.data.len()) {
+        if offset.checked_add(len).is_none_or(|e| e > self.data.len()) {
             return Err(Error::fmt_err("file offset read out of range"));
         }
         Ok(&self.data[offset..offset + len])

@@ -99,7 +99,11 @@ impl fmt::Display for Error {
             Error::Unsupported(m) => write!(f, "unsupported feature: {m}"),
             Error::Runtime(m) => write!(f, "runtime error: {m}"),
             Error::ManagedException(m) => {
-                write!(f, "unhandled managed exception {}: {}", m.type_name, m.message)
+                write!(
+                    f,
+                    "unhandled managed exception {}: {}",
+                    m.type_name, m.message
+                )
             }
         }
     }

@@ -32,13 +32,25 @@ pub enum Value {
 pub enum ManagedPtr {
     /// Pointer into an object's field slot (works for both `Instance` and
     /// `Boxed` — `unbox` hands out exactly this kind of pointer).
-    ObjectField { obj: ObjRef, field: usize },
+    ObjectField {
+        obj: ObjRef,
+        field: usize,
+    },
     /// Pointer into an array element.
-    ArrayElem { obj: ObjRef, index: usize },
+    ArrayElem {
+        obj: ObjRef,
+        index: usize,
+    },
     /// Pointer to a local variable of a frame (frame depth, slot).
-    Local { frame: usize, slot: usize },
+    Local {
+        frame: usize,
+        slot: usize,
+    },
     /// Pointer to an argument of a frame.
-    Arg { frame: usize, slot: usize },
+    Arg {
+        frame: usize,
+        slot: usize,
+    },
     /// Pointer to a static field storage slot.
     Static(StaticSlot),
     Raw(i64),
@@ -80,7 +92,9 @@ impl Value {
             Value::NativeInt(v) => Ok(*v),
             Value::I4(v) => Ok(*v as i64),
             Value::I8(v) => Ok(*v),
-            other => Err(Error::runtime(format!("expected native int, got {other:?}"))),
+            other => Err(Error::runtime(format!(
+                "expected native int, got {other:?}"
+            ))),
         }
     }
     pub fn as_f64(&self) -> Result<f64> {
@@ -96,7 +110,9 @@ impl Value {
         match self {
             Value::Ref(r) => Ok(*r),
             Value::Null => Ok(NULL_REF),
-            other => Err(Error::runtime(format!("expected object ref, got {other:?}"))),
+            other => Err(Error::runtime(format!(
+                "expected object ref, got {other:?}"
+            ))),
         }
     }
     pub fn is_null(&self) -> bool {
@@ -347,7 +363,11 @@ impl Value {
         let (a, b) = self
             .int_pair(&other)
             .ok_or_else(|| Error::runtime("shl on non-integers"))?;
-        let bits: u32 = if matches!(kind_a, Value::I8(_)) { 63 } else { 31 };
+        let bits: u32 = if matches!(kind_a, Value::I8(_)) {
+            63
+        } else {
+            31
+        };
         Ok(kind_a.int_result(&other, a.wrapping_shl((b as u32) & bits)))
     }
     #[allow(clippy::should_implement_trait)]
@@ -356,7 +376,11 @@ impl Value {
         let (a, b) = self
             .int_pair(&other)
             .ok_or_else(|| Error::runtime("shr on non-integers"))?;
-        let bits: u32 = if matches!(kind_a, Value::I8(_)) { 63 } else { 31 };
+        let bits: u32 = if matches!(kind_a, Value::I8(_)) {
+            63
+        } else {
+            31
+        };
         Ok(kind_a.int_result(&other, a.wrapping_shr((b as u32) & bits)))
     }
     pub fn shr_un(self, other: Value) -> Result<Value> {

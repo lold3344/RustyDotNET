@@ -7,7 +7,7 @@ use crate::il::MethodBody;
 use crate::md_tables::*;
 use crate::metadata::MetadataFile;
 use crate::pe::PeImage;
-use crate::signature::{parse_method_sig, MethodSignature, TypeSig};
+use crate::signature::{MethodSignature, TypeSig, parse_method_sig};
 use std::collections::HashMap;
 
 pub struct Assembly {
@@ -278,7 +278,11 @@ impl TypeSpace {
     }
 
     /// Get or build a RuntimeType by TypeDef rid.
-    pub fn require(&mut self, asm: &Assembly, typedef_rid: u32) -> Result<std::rc::Rc<RuntimeType>> {
+    pub fn require(
+        &mut self,
+        asm: &Assembly,
+        typedef_rid: u32,
+    ) -> Result<std::rc::Rc<RuntimeType>> {
         if let Some(t) = self.types_by_typedef.get(&typedef_rid) {
             return Ok(t.clone());
         }
@@ -383,9 +387,7 @@ fn signatures_match(a: &[u8], b: &[u8]) -> bool {
     fn params_of(sig: &[u8]) -> Option<(u8, u32, Vec<TypeSig>)> {
         let mut c = Cursor::from_slice(sig);
         let s = parse_method_sig(&mut c).ok()?;
-        let cc = s.calling_convention
-            | ((s.has_this as u8) << 5)
-            | ((s.explicit_this as u8) << 6);
+        let cc = s.calling_convention | ((s.has_this as u8) << 5) | ((s.explicit_this as u8) << 6);
         Some((cc, s.param_count, s.param_types))
     }
     match (params_of(a), params_of(b)) {

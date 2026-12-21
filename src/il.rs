@@ -520,10 +520,11 @@ impl MethodBody {
     /// Index in `instrs` of the instruction at IL offset `il`. Validated at
     /// decode time for branch targets; a miss means malformed IL.
     pub fn il_to_index(&self, il: u32) -> Result<usize> {
-        self.il_index
-            .get(&il)
-            .copied()
-            .ok_or_else(|| Error::fmt_err(format!("branch target 0x{il:X} not an instruction boundary")))
+        self.il_index.get(&il).copied().ok_or_else(|| {
+            Error::fmt_err(format!(
+                "branch target 0x{il:X} not an instruction boundary"
+            ))
+        })
     }
 }
 
@@ -557,12 +558,24 @@ impl MethodBody {
                 let flags = (flags_and_size & 0xFFF) as u8;
                 let header_words = (flags_and_size >> 12) as usize;
                 let header_size = header_words * 4;
+                if header_words < 3 {
+                    return Err(Error::fmt_err(format!(
+                        "fat method header is too small ({header_words} words)"
+                    )));
+                }
                 let max_stack = c.read_u16()? as u32;
                 let code_size = c.read_u32()? as usize;
                 let local_sig = c.read_u32()?;
                 let more_sects = flags & MORE_SECTS != 0;
                 let init_locals = flags & 0x10 != 0;
-                (max_stack, code_size, local_sig, init_locals, more_sects, header_size)
+                (
+                    max_stack,
+                    code_size,
+                    local_sig,
+                    init_locals,
+                    more_sects,
+                    header_size,
+                )
             } else {
                 return Err(Error::fmt_err(format!(
                     "bad method body header byte 0x{first:02X}"
@@ -602,13 +615,45 @@ impl MethodBody {
                 size
             };
 
+            let clause_size: usize = if fat { 24 } else { 12 };
+            let data_size = data_size as usize;
+            let (section_size, clause_count) = if eh_table {
+                // ECMA-335 II.25.4.5 counts the 4-byte header in DataSize.
+                // KSP's original Mono assembly stores only the clause payload.
+                let payload_size = if data_size >= 4 && (data_size - 4) % clause_size == 0 {
+                    data_size - 4
+                } else if data_size > 0 && data_size % clause_size == 0 {
+                    data_size
+                } else {
+                    return Err(Error::fmt_err(format!(
+                        "malformed EH section data size {data_size} (fat={fat})"
+                    )));
+                };
+                let section_size = if payload_size == data_size {
+                    4usize
+                        .checked_add(data_size)
+                        .ok_or_else(|| Error::fmt_err("EH section size overflows"))?
+                } else {
+                    data_size
+                };
+                (section_size, payload_size / clause_size)
+            } else {
+                (data_size, 0)
+            };
+            if section_size < 4 {
+                return Err(Error::fmt_err(format!(
+                    "malformed method section data size {data_size}"
+                )));
+            }
+            let section_end = sect_start
+                .checked_add(section_size)
+                .ok_or_else(|| Error::fmt_err("method section size overflows"))?;
+            if section_end > data.len() {
+                return Err(Error::fmt_err("method section out of range"));
+            }
+
             if eh_table {
-                let clause_size: usize = if fat { 24 } else { 12 };
-                let count = (data_size as usize).saturating_sub(4) / clause_size;
-                if data_size < 4 || count * clause_size + 4 != data_size as usize {
-                    return Err(Error::fmt_err("malformed EH section data size"));
-                }
-                for _ in 0..count {
+                for _ in 0..clause_count {
                     if fat {
                         let kind = c.read_u32()?;
                         let try_offset = c.read_u32()?;
@@ -662,7 +707,11 @@ impl MethodBody {
 
 /// Map every instruction's IL offset to its index in the decoded list.
 fn build_il_index(instrs: &[Instr]) -> HashMap<u32, usize> {
-    instrs.iter().enumerate().map(|(i, ins)| (ins.offset, i)).collect()
+    instrs
+        .iter()
+        .enumerate()
+        .map(|(i, ins)| (ins.offset, i))
+        .collect()
 }
 
 /// Every branch/switch/leave target must land on an instruction boundary
@@ -715,9 +764,8 @@ pub fn decode_all(code: &[u8]) -> Result<Vec<Instr>> {
         } else {
             (Op::from_opcode(b0, None), false)
         };
-        let op = op.ok_or_else(|| {
-            Error::unsupported(format!("unknown opcode at IL 0x{offset:X}"))
-        })?;
+        let op =
+            op.ok_or_else(|| Error::unsupported(format!("unknown opcode at IL 0x{offset:X}")))?;
         let operand = read_operand(op, &mut c, offset, consumed2)?;
         let size = c.pos() as u32 - offset;
         out.push(Instr {
@@ -730,36 +778,28 @@ pub fn decode_all(code: &[u8]) -> Result<Vec<Instr>> {
     Ok(out)
 }
 
-fn read_operand(
-    op: Op,
-    c: &mut Cursor,
-    instr_offset: u32,
-    two_byte: bool,
-) -> Result<Operand> {
+fn read_operand(op: Op, c: &mut Cursor, instr_offset: u32, two_byte: bool) -> Result<Operand> {
     let _ = two_byte;
     use Op::*;
     Ok(match op {
         // no operand
-        Nop | Break | Ldarg0 | Ldarg1 | Ldarg2 | Ldarg3 | Ldloc0 | Ldloc1 | Ldloc2
-        | Ldloc3 | Stloc0 | Stloc1 | Stloc2 | Stloc3 | Ldnull | LdcI4M1 | LdcI4_0
-        | LdcI4_1 | LdcI4_2 | LdcI4_3 | LdcI4_4 | LdcI4_5 | LdcI4_6 | LdcI4_7
-        | LdcI4_8 | Dup | Pop | Ret | Add | Sub | Mul | Div | DivUn | Rem | RemUn
-        | And | Or | Xor | Shl | Shr | ShrUn | Neg | Not | ConvI1 | ConvI2 | ConvI4
-        | ConvI8 | ConvR4 | ConvR8 | ConvU4 | ConvU8 | ConvRUn | Throw | Endfinally
-        | Ceq | Cgt | CgtUn | Clt | CltUn | ConvU2 | ConvU1 | ConvI | ConvU
-        | ConvOvfI1 | ConvOvfU1 | ConvOvfI2 | ConvOvfU2 | ConvOvfI4 | ConvOvfU4
-        | ConvOvfI8 | ConvOvfU8 | AddOvf | AddOvfUn | MulOvf | MulOvfUn | SubOvf
-        | SubOvfUn | ConvOvfI | ConvOvfU | ConvOvfI1Un | ConvOvfI2Un | ConvOvfI4Un
-        | ConvOvfI8Un | ConvOvfU1Un | ConvOvfU2Un | ConvOvfU4Un | ConvOvfU8Un
-        | ConvOvfIUn | ConvOvfUUn | Ckfinite | Refanytype | Arglist | Endfilter
-        | Volatile | Tailcall | Readonly | Rethrow | Unaligned | Localloc | Cpblk
-        | Initblk | StindI | StindRef | StindI1 | StindI2 | StindI4 | StindI8
-        | StindR4 | StindR8 | LdindI1 | LdindU1 | LdindI2 | LdindU2 | LdindI4
-        | LdindU4 | LdindI8 | LdindI | LdindR4 | LdindR8 | LdindRef
-        | Ldlen | StelemI | StelemI1 | StelemI2 | StelemI4 | StelemI8 | StelemR4
-        | StelemR8 | StelemRef | LdelemI1 | LdelemU1 | LdelemI2 | LdelemU2
-        | LdelemI4 | LdelemU4 | LdelemI8 | LdelemI | LdelemR4 | LdelemR8
-        | LdelemRef => Operand::None,
+        Nop | Break | Ldarg0 | Ldarg1 | Ldarg2 | Ldarg3 | Ldloc0 | Ldloc1 | Ldloc2 | Ldloc3
+        | Stloc0 | Stloc1 | Stloc2 | Stloc3 | Ldnull | LdcI4M1 | LdcI4_0 | LdcI4_1 | LdcI4_2
+        | LdcI4_3 | LdcI4_4 | LdcI4_5 | LdcI4_6 | LdcI4_7 | LdcI4_8 | Dup | Pop | Ret | Add
+        | Sub | Mul | Div | DivUn | Rem | RemUn | And | Or | Xor | Shl | Shr | ShrUn | Neg
+        | Not | ConvI1 | ConvI2 | ConvI4 | ConvI8 | ConvR4 | ConvR8 | ConvU4 | ConvU8 | ConvRUn
+        | Throw | Endfinally | Ceq | Cgt | CgtUn | Clt | CltUn | ConvU2 | ConvU1 | ConvI
+        | ConvU | ConvOvfI1 | ConvOvfU1 | ConvOvfI2 | ConvOvfU2 | ConvOvfI4 | ConvOvfU4
+        | ConvOvfI8 | ConvOvfU8 | AddOvf | AddOvfUn | MulOvf | MulOvfUn | SubOvf | SubOvfUn
+        | ConvOvfI | ConvOvfU | ConvOvfI1Un | ConvOvfI2Un | ConvOvfI4Un | ConvOvfI8Un
+        | ConvOvfU1Un | ConvOvfU2Un | ConvOvfU4Un | ConvOvfU8Un | ConvOvfIUn | ConvOvfUUn
+        | Ckfinite | Refanytype | Arglist | Endfilter | Volatile | Tailcall | Readonly
+        | Rethrow | Unaligned | Localloc | Cpblk | Initblk | StindI | StindRef | StindI1
+        | StindI2 | StindI4 | StindI8 | StindR4 | StindR8 | LdindI1 | LdindU1 | LdindI2
+        | LdindU2 | LdindI4 | LdindU4 | LdindI8 | LdindI | LdindR4 | LdindR8 | LdindRef | Ldlen
+        | StelemI | StelemI1 | StelemI2 | StelemI4 | StelemI8 | StelemR4 | StelemR8 | StelemRef
+        | LdelemI1 | LdelemU1 | LdelemI2 | LdelemU2 | LdelemI4 | LdelemU4 | LdelemI8 | LdelemI
+        | LdelemR4 | LdelemR8 | LdelemRef => Operand::None,
 
         // u8 (short variable)
         LdargS | LdargaS | StargS | LdlocS | LdlocaS | StlocS => {
@@ -790,8 +830,8 @@ fn read_operand(
             Operand::R8(f64::from_bits(v))
         }
         // branch (short, 1-byte signed offset)
-        BrS | BrfalseS | BrtrueS | BeqS | BgeS | BgtS | BleS | BltS | BneUnS | BgeUnS
-        | BgtUnS | BleUnS | BltUnS | LeaveS => {
+        BrS | BrfalseS | BrtrueS | BeqS | BgeS | BgtS | BleS | BltS | BneUnS | BgeUnS | BgtUnS
+        | BleUnS | BltUnS | LeaveS => {
             let delta = c.read_u8()? as i8 as i32;
             let next = c.pos() as u32;
             let target = (next as i32 + delta) as u32;
@@ -799,8 +839,8 @@ fn read_operand(
             Operand::BranchTarget(target)
         }
         // branch (long, 4-byte signed offset)
-        Br | Brfalse | Brtrue | Beq | Bge | Bgt | Ble | Blt | BneUn | BgeUn | BgtUn
-        | BleUn | BltUn | Leave => {
+        Br | Brfalse | Brtrue | Beq | Bge | Bgt | Ble | Blt | BneUn | BgeUn | BgtUn | BleUn
+        | BltUn | Leave => {
             let delta = c.read_i32()?;
             let next = c.pos() as u32;
             let target = (next as i64 + delta as i64) as u32;
@@ -831,9 +871,9 @@ fn read_operand(
         }
         // inline token (method/field/type/string/sig)
         Call | Callvirt | Newobj | Jmp | Calli | Ldfld | Ldflda | Stfld | Ldsfld | Ldsflda
-        | Stsfld | Ldobj | Stobj | Cpobj | Ldstr | Box | Newarr | Ldelema | Castclass
-        | Isinst | Unbox | UnboxAny | Ldelem | Stelem | Sizeof | Ldtoken | Ldftn
-        | Ldvirtftn | Constrained | Mkrefany | Refanyval | Initobj => {
+        | Stsfld | Ldobj | Stobj | Cpobj | Ldstr | Box | Newarr | Ldelema | Castclass | Isinst
+        | Unbox | UnboxAny | Ldelem | Stelem | Sizeof | Ldtoken | Ldftn | Ldvirtftn
+        | Constrained | Mkrefany | Refanyval | Initobj => {
             let t = c.read_u32()?;
             Operand::Token(t)
         }
@@ -884,6 +924,75 @@ mod tests {
         assert!(body.il_to_index(4).is_err());
     }
 
+    fn eh_body(fat_section: bool, data_size: u32, available_clause_bytes: usize) -> Vec<u8> {
+        let mut data = vec![0x0B, 0x30, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0];
+        data.push(0x2A); // ret
+        data.resize(16, 0); // align section to four bytes
+        let kind = if fat_section { 0x41 } else { 0x01 };
+        data.push(kind);
+        if fat_section {
+            data.push(data_size as u8);
+            data.push((data_size >> 8) as u8);
+            data.push((data_size >> 16) as u8);
+        } else {
+            data.push(data_size as u8);
+            data.extend_from_slice(&[0, 0]);
+        }
+        data.resize(data.len() + available_clause_bytes, 0);
+        data
+    }
+
+    fn decode_body_bytes(data: Vec<u8>) -> Result<MethodBody> {
+        let img = crate::pe::PeImage {
+            data,
+            sections: vec![crate::pe::Section {
+                name: ".t".into(),
+                virtual_size: 0x1000,
+                virtual_address: 0,
+                raw_size: 0x1000,
+                raw_offset: 0,
+            }],
+            cli: crate::pe::CliHeader {
+                metadata_rva: 0,
+                metadata_size: 0,
+                flags: 0,
+                entry_point_token: 0,
+            },
+            is_pe32_plus: false,
+            machine: crate::pe::MachineKind::X86,
+            image_base: 0,
+            size_of_headers: 0,
+        };
+        MethodBody::decode(&img, 0)
+    }
+
+    #[test]
+    fn decodes_small_and_fat_eh_clauses_with_spec_and_ksp_sizes() {
+        for (fat, data_size) in [(false, 16), (false, 12), (true, 28), (true, 24)] {
+            let body =
+                decode_body_bytes(eh_body(fat, data_size, if fat { 24 } else { 12 })).unwrap();
+            assert_eq!(body.eh.len(), 1, "fat={fat}, DataSize={data_size}");
+            assert_eq!(body.eh[0].kind, 0);
+        }
+    }
+
+    #[test]
+    fn rejects_truncated_and_malformed_eh_sections() {
+        for (fat, data_size, available) in [
+            (false, 16, 11), // spec size declares a full clause, bytes truncated
+            (true, 28, 23),
+            (false, 13, 13), // not an exact small-clause payload or total size
+            (true, 25, 25),  // not an exact fat-clause payload or total size
+            (false, 3, 3),   // smaller than the section header
+        ] {
+            let err = decode_body_bytes(eh_body(fat, data_size, available)).unwrap_err();
+            assert!(
+                matches!(err, Error::Format(_)),
+                "fat={fat}, size={data_size}: {err:?}"
+            );
+        }
+    }
+
     fn decode_err(code: &[u8]) -> Error {
         let mut data = vec![((code.len() as u8) << 2) | 0x2];
         data.extend_from_slice(code);
@@ -896,7 +1005,12 @@ mod tests {
                 raw_size: 0x1000,
                 raw_offset: 0,
             }],
-            cli: crate::pe::CliHeader { metadata_rva: 0, metadata_size: 0, flags: 0, entry_point_token: 0 },
+            cli: crate::pe::CliHeader {
+                metadata_rva: 0,
+                metadata_size: 0,
+                flags: 0,
+                entry_point_token: 0,
+            },
             is_pe32_plus: false,
             machine: crate::pe::MachineKind::X86,
             image_base: 0,
@@ -940,5 +1054,4 @@ mod tests {
         }
         assert_eq!(body.il_to_index(4).unwrap(), 3); // ret
     }
-
 }

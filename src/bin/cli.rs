@@ -170,8 +170,21 @@ fn run_cmd(a: &Args) -> ExitCode {
                             let _ = write!(io::stderr(), "{text}");
                         }
                     }
-                    Event::Trace { il_offset, op, operand, stack_depth } => {
-                        eprintln!("0x{il_offset:04X}  {op:<12} {operand:<24} ; stack={stack_depth}");
+                    Event::Trace {
+                        il_offset,
+                        op,
+                        operand,
+                        stack_depth,
+                        stack_top,
+                        method_rid: _,
+                    } => {
+                        let top = stack_top
+                            .as_deref()
+                            .map(|t| format!(" => {t}"))
+                            .unwrap_or_default();
+                        eprintln!(
+                            "0x{il_offset:04X}  {op:<12} {operand:<24} ; stack={stack_depth}{top}"
+                        );
                     }
                     Event::Exit { code } => {
                         if a.json {
@@ -182,12 +195,18 @@ fn run_cmd(a: &Args) -> ExitCode {
                     }
                     Event::Exception { type_name, message } => {
                         if a.json {
-                            println!("{}", json!({"kind":"exception","type":type_name,"message":message}));
+                            println!(
+                                "{}",
+                                json!({"kind":"exception","type":type_name,"message":message})
+                            );
                         }
                     }
                     Event::EngineError { kind, message } => {
                         if a.json {
-                            println!("{}", json!({"kind":"error","category":kind,"message":message}));
+                            println!(
+                                "{}",
+                                json!({"kind":"error","category":kind,"message":message})
+                            );
                         }
                     }
                 }
@@ -283,7 +302,10 @@ fn disasm_cmd(a: &Args) -> ExitCode {
             Ok(r) => r,
             Err(_) => continue,
         };
-        out.push_str(&format!("\n.method rid={} rva=0x{:08X} name={}\n", rid, row.rva, row.name));
+        out.push_str(&format!(
+            "\n.method rid={} rva=0x{:08X} name={}\n",
+            rid, row.rva, row.name
+        ));
         if row.rva != 0 {
             match rustydotnet::il::MethodBody::decode(&asm.pe, row.rva) {
                 Ok(body) => {

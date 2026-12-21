@@ -141,19 +141,19 @@ impl TableId {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodedIndexKind {
-    TypeDefOrRef,      // 2 bits
-    HasConstant,       // 2
-    HasCustomAttribute,// 5
-    HasFieldMarshal,   // 1
-    HasDeclSecurity,   // 2
-    MemberRefParent,   // 3
-    HasSemantics,      // 1
-    MethodDefOrRef,    // 1
-    MemberForwarded,   // 1
-    Implementation,    // 2
+    TypeDefOrRef,              // 2 bits
+    HasConstant,               // 2
+    HasCustomAttribute,        // 5
+    HasFieldMarshal,           // 1
+    HasDeclSecurity,           // 2
+    MemberRefParent,           // 3
+    HasSemantics,              // 1
+    MethodDefOrRef,            // 1
+    MemberForwarded,           // 1
+    Implementation,            // 2
     CustomAttributeType, // 3 (tags 2=unused,3=MethodDef,4=MemberRef? actually 3: MethodDef, 4: MemberRef)
-    ResolutionScope,   // 2
-    TypeOrMethodDef,   // 1
+    ResolutionScope,     // 2
+    TypeOrMethodDef,     // 1
     HasCustomDebugInformation, // 5
 }
 
@@ -185,10 +185,28 @@ impl CodedIndexKind {
             TypeDefOrRef => &[TypeDef, TypeRef, TypeSpec],
             HasConstant => &[Field, Param, Property],
             HasCustomAttribute => &[
-                MethodDef, Field, TypeRef, TypeDef, Param, InterfaceImpl, MemberRef, Module,
-                DeclSecurity, Property, Event, StandAloneSig, ModuleRef, TypeSpec, Assembly,
-                AssemblyRef, File, ExportedType, ManifestResource, GenericParam,
-                GenericParamConstraint, MethodSpec,
+                MethodDef,
+                Field,
+                TypeRef,
+                TypeDef,
+                Param,
+                InterfaceImpl,
+                MemberRef,
+                Module,
+                DeclSecurity,
+                Property,
+                Event,
+                StandAloneSig,
+                ModuleRef,
+                TypeSpec,
+                Assembly,
+                AssemblyRef,
+                File,
+                ExportedType,
+                ManifestResource,
+                GenericParam,
+                GenericParamConstraint,
+                MethodSpec,
             ],
             HasFieldMarshal => &[Field, Param],
             HasDeclSecurity => &[TypeDef, MethodDef, Assembly],
@@ -201,10 +219,31 @@ impl CodedIndexKind {
             ResolutionScope => &[Module, ModuleRef, AssemblyRef, TypeRef],
             TypeOrMethodDef => &[TypeDef, MethodDef],
             HasCustomDebugInformation => &[
-                MethodDef, Field, TypeRef, TypeDef, Param, InterfaceImpl, MemberRef, Module,
-                DeclSecurity, Property, Event, StandAloneSig, ModuleRef, TypeSpec, Assembly,
-                AssemblyRef, File, ExportedType, ManifestResource, GenericParam,
-                GenericParamConstraint, MethodSpec, Document, LocalScope, ImportScope,
+                MethodDef,
+                Field,
+                TypeRef,
+                TypeDef,
+                Param,
+                InterfaceImpl,
+                MemberRef,
+                Module,
+                DeclSecurity,
+                Property,
+                Event,
+                StandAloneSig,
+                ModuleRef,
+                TypeSpec,
+                Assembly,
+                AssemblyRef,
+                File,
+                ExportedType,
+                ManifestResource,
+                GenericParam,
+                GenericParamConstraint,
+                MethodSpec,
+                Document,
+                LocalScope,
+                ImportScope,
             ],
         }
     }
@@ -320,8 +359,8 @@ pub struct StandAloneSigRow {
 
 #[derive(Debug, Clone)]
 pub struct InterfaceImplRow {
-    pub class: u32,                    // TypeDef rid
-    pub interface: (TableId, u32),     // TypeDefOrRef
+    pub class: u32,                // TypeDef rid
+    pub interface: (TableId, u32), // TypeDefOrRef
 }
 
 #[derive(Debug, Clone)]

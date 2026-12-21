@@ -150,9 +150,8 @@ pub struct MethodSignature {
 
 pub fn parse_type_sig(c: &mut Cursor) -> Result<TypeSig> {
     let b = c.read_u8()?;
-    let et = ElementType::from_u8(b).ok_or_else(|| {
-        Error::fmt_err(format!("unknown element type 0x{b:02X}"))
-    })?;
+    let et = ElementType::from_u8(b)
+        .ok_or_else(|| Error::fmt_err(format!("unknown element type 0x{b:02X}")))?;
     Ok(match et {
         ElementType::Void => TypeSig::Void,
         ElementType::Boolean => TypeSig::Boolean,
@@ -251,7 +250,7 @@ pub fn parse_type_sig(c: &mut Cursor) -> Result<TypeSig> {
             return Err(Error::unsupported(format!(
                 "element type {:?} not supported",
                 e
-            )))
+            )));
         }
     })
 }

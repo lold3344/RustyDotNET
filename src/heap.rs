@@ -11,7 +11,7 @@
 //! `statics` roots in the VM.
 
 use crate::error::{Error, Result};
-use crate::values::{Value, ObjRef, NULL_REF};
+use crate::values::{NULL_REF, ObjRef, Value};
 
 #[derive(Debug)]
 pub enum Object {
@@ -19,17 +19,29 @@ pub enum Object {
     /// SZ array: element kind + elements.
     SzArray(Vec<Value>),
     /// Class instance: (typedef_token of most-derived type, instance fields by layout slot).
-    Instance { type_token: u32, fields: Vec<Value> },
+    Instance {
+        type_token: u32,
+        fields: Vec<Value>,
+    },
     /// A boxed value type (fields of the struct). `unbox` returns a managed
     /// pointer into `fields` (see `ManagedPtr::ObjectField`), so reads and
     /// writes through that pointer must work on `Boxed` as well.
-    Boxed { type_token: u32, fields: Vec<Value> },
+    Boxed {
+        type_token: u32,
+        fields: Vec<Value>,
+    },
     /// Opaque handle for external types (UnityEngine.*, RuntimeType, …).
     /// `token` is host-assigned identity; `fields` allows the interpreter to
     /// store field state on host-created objects (e.g. after external .ctor).
-    Handle { token: u32, fields: Vec<Value> },
+    Handle {
+        token: u32,
+        fields: Vec<Value>,
+    },
     /// Exception object (message + type token) - also used for uncaught throws.
-    Exception { type_name: String, message: String },
+    Exception {
+        type_name: String,
+        message: String,
+    },
 }
 
 impl Object {
