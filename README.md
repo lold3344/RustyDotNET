@@ -1,4 +1,4 @@
-# rustydotnet
+# RustyDotNET
 
 An experimental .NET (CLR/CIL) interpreter written in pure Rust against
 ECMA-335. It runs managed assemblies through a growing CIL implementation,
@@ -17,12 +17,26 @@ fixtures are synchronized with `Kernel-Space-Program/crates/rustydotnet`,
 including Unity/BCL host calls and support for the original Mono EH table sizes.
 Game assemblies and assets are not included.
 
-## Install / build
+## Getting started
+
+Install the current stable [Rust toolchain](https://rustup.rs/) and Git.
+No Unity or Kerbal Space Program installation is needed for the bundled smoke test.
 
 ```sh
-cargo build --release        # library and CLI
-cargo build --release --features mcp   # + MCP server binary (placeholder)
+git clone https://github.com/lold3344/RustyDotNET.git
+cd RustyDotNET
+cargo build --release --bin rustydotnet
+cargo run --bin rustydotnet -- run tests/fixtures/hello.dll
 ```
+
+Expected output includes `hello from dotnet` and `[managed exit code: 42]`.
+The CLI process exits with code 0 on success; 42 is the managed program's result.
+The compiled CLI is `target/release/rustydotnet` (`rustydotnet.exe` on Windows).
+
+Use your own managed `.dll` or `.exe` files for other inputs. This is an
+experimental interpreter, not a C#-to-Rust transpiler or a replacement for the
+.NET runtime. Arbitrary .NET or Unity applications are not guaranteed to run.
+The optional `mcp` feature builds a placeholder, not a working MCP server.
 
 ## CLI
 
@@ -36,8 +50,8 @@ rustydotnet info   [--json] <file>     # PE/CLR header + metadata summary
   agent-consumable interface.
 - `--trace` prints every executed instruction (IL offset, op, stack depth)
   to stderr.
-- `--max-instr N` caps executed instructions (default 10,000,000) — the only
-  termination guarantee, since there is no GC.
+- `--max-instr N` caps executed instructions (default 10,000,000).
+  This is not a memory limit or a security sandbox.
 
 ### Exit-code contract (stable)
 
@@ -76,11 +90,16 @@ MethodDefs:2
 ## Library
 
 ```rust
-let asm = rustydotnet::assembly::Assembly::load_bytes(bytes, "app.dll")?;
-let mut vm = rustydotnet::interp::Vm::new(asm, VmOptions {
-    max_instructions: 10_000_000, trace: false });
-let (exit_code, instructions) = vm.run()?;
-for ev in &vm.events.events { /* Stdout / Stderr / Trace / Exit / ... */ }
+use rustydotnet::{assembly::Assembly, interp::{Vm, VmOptions}};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read("app.dll")?;
+    let asm = Assembly::load_bytes(bytes, "app.dll")?;
+    let mut vm = Vm::new(asm, VmOptions::default());
+    let (exit_code, instructions) = vm.run()?;
+    println!("Managed exit code: {exit_code}; instructions: {instructions}");
+    Ok(())
+}
 ```
 
 ## Layout
@@ -102,11 +121,27 @@ for ev in &vm.events.events { /* Stdout / Stderr / Trace / Exit / ... */ }
 | `src/bin/cli.rs` | CLI (run/disasm/info) |
 | `src/bin/mcp.rs` | MCP server — placeholder, exits 3 |
 
+## Development
+
+```sh
+cargo fmt --check
+cargo check --all-targets
+cargo test --all-targets
+cargo clippy --all-targets
+```
+
+Report bugs through [GitHub Issues](https://github.com/lold3344/RustyDotNET/issues)
+with the command, toolchain version, expected behavior, and actual error. Use a
+minimal assembly you are allowed to share; do not upload proprietary game
+assemblies, recovered assets, credentials, or private application data.
+
 ## Limits
 
 - Many framework methods and CIL combinations remain unsupported; unsupported
   calls return explicit errors rather than providing full CLR behavior.
-- Heap never collects; `max-instr` is the guardrail.
+- Heap never collects; `max-instr` limits VM instructions, not memory use.
+- The interpreter is not a security sandbox. Do not run untrusted assemblies
+  with access to sensitive files or credentials.
 - Parser rejects malformed input with typed errors rather than guessing
   (strict #Strings/#US/#Blob bounds, reserved-table rejection, validated
   branch targets at decode time).
