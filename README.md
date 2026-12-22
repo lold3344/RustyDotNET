@@ -12,12 +12,15 @@ incomplete framework and CIL compatibility.
 
 The `tests/fixtures/hello.dll` end-to-end fixture runs: `Main` prints to
 stdout and the managed exit code is reported. Current repository verification:
-18 Rust tests pass (`cargo test --all-targets`).
+20 Rust tests pass (`cargo test --all-targets`). The interpreter sources and
+fixtures are synchronized with `Kernel-Space-Program/crates/rustydotnet`,
+including Unity/BCL host calls and support for the original Mono EH table sizes.
+Game assemblies and assets are not included.
 
 ## Install / build
 
 ```sh
-cargo build --release        # core, zero dependencies
+cargo build --release        # library and CLI
 cargo build --release --features mcp   # + MCP server binary (placeholder)
 ```
 

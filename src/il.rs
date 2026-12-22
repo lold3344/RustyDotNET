@@ -620,9 +620,10 @@ impl MethodBody {
             let (section_size, clause_count) = if eh_table {
                 // ECMA-335 II.25.4.5 counts the 4-byte header in DataSize.
                 // KSP's original Mono assembly stores only the clause payload.
-                let payload_size = if data_size >= 4 && (data_size - 4) % clause_size == 0 {
+                let payload_size = if data_size >= 4 && (data_size - 4).is_multiple_of(clause_size)
+                {
                     data_size - 4
-                } else if data_size > 0 && data_size % clause_size == 0 {
+                } else if data_size > 0 && data_size.is_multiple_of(clause_size) {
                     data_size
                 } else {
                     return Err(Error::fmt_err(format!(
