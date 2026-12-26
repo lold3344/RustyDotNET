@@ -55,6 +55,14 @@ pub enum IcallOutcome {
 pub type HostCall =
     Box<dyn FnMut(&mut crate::interp::Vm, &str, &str, &[Value]) -> Result<IcallOutcome>>;
 
+pub(crate) fn is_array_dimension_query(declaring: &str, name: &str) -> bool {
+    declaring == "System.Array"
+        && matches!(
+            name,
+            "get_Rank" | "GetLength" | "GetLowerBound" | "GetUpperBound"
+        )
+}
+
 /// Try to execute a target as an internal call.
 pub fn try_invoke(
     vm: &mut crate::interp::Vm,
@@ -284,6 +292,40 @@ pub fn try_invoke(
                 _ => 0,
             };
             Ok(Return(Value::I4(len)))
+        }
+        _ if is_array_dimension_query(declaring, name) => {
+            let Some((this, params)) = args.split_first() else {
+                return Err(Error::runtime(format!("Array.{name} missing receiver")));
+            };
+            let receiver = this.as_ref()?;
+            if receiver == NULL_REF {
+                return Err(Error::managed(
+                    "System.NullReferenceException",
+                    format!("Array.{name} on null"),
+                ));
+            }
+            let Some(Object::SzArray(items)) = vm.heap.get(receiver) else {
+                return Err(Error::runtime(format!("Array.{name} on non-array")));
+            };
+            let result = match (name, params) {
+                ("get_Rank", []) => 1,
+                ("get_Rank", _) => return Err(Error::runtime("Array.get_Rank takes no arguments")),
+                (_, [dimension]) if dimension.as_i4()? != 0 => {
+                    return Err(Error::managed(
+                        "System.IndexOutOfRangeException",
+                        "array dimension out of range",
+                    ));
+                }
+                ("GetLowerBound", [_]) => 0,
+                ("GetLength" | "GetUpperBound", [_]) => {
+                    let length = i32::try_from(items.len()).map_err(|_| {
+                        Error::managed("System.OverflowException", "array length exceeds Int32")
+                    })?;
+                    length - i32::from(name == "GetUpperBound")
+                }
+                _ => return Err(Error::runtime(format!("Array.{name} needs a dimension"))),
+            };
+            Ok(Return(Value::I4(result)))
         }
         // --- Object identity ------------------------------------------------
         ("System.Object", "GetHashCode") => {

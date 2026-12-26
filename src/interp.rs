@@ -1364,9 +1364,15 @@ impl Vm {
                         // *external* Unity API call on a null field is a
                         // no-op returning the declared default — the field
                         // was never wired because the host populates only
-                        // serialized references. Internal methods still throw
-                        // so genuine logic bugs surface.
-                        if matches!(res, CallResolution::External { .. }) {
+                        // serialized references. Internal methods and array
+                        // dimension queries still throw on a null receiver.
+                        if let CallResolution::External {
+                            declaring_type,
+                            name,
+                            ..
+                        } = &res
+                            && !icall::is_array_dimension_query(declaring_type, name)
+                        {
                             if !matches!(sig.return_type, TypeSig::Void) {
                                 push!(zero_value(&sig.return_type));
                             }
