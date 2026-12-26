@@ -1,10 +1,10 @@
 //! Built-in implementations ("icalls") for the most-load-bearing BCL methods.
 //! The resolver names use fully-qualified type name + method name.
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::events::Event;
 use crate::heap::Object;
-use crate::values::Value;
+use crate::values::{NULL_REF, Value};
 
 fn fmt_value(vm: &crate::interp::Vm, v: &Value) -> String {
     match v {
@@ -109,7 +109,36 @@ pub fn try_invoke(
         }
         ("System.String", "get_Length") => {
             let s = fmt_value(vm, args.first().unwrap_or(&Value::Null));
-            Ok(Return(Value::I4(s.chars().count() as i32)))
+            Ok(Return(Value::I4(s.encode_utf16().count() as i32)))
+        }
+        ("System.String", "get_Chars") => {
+            let [this, index] = args else {
+                return Err(Error::runtime(
+                    "String.get_Chars expects a string and index",
+                ));
+            };
+            let receiver = this.as_ref()?;
+            if receiver == NULL_REF {
+                return Err(Error::managed(
+                    "System.NullReferenceException",
+                    "String.get_Chars on null",
+                ));
+            }
+            let s = vm
+                .heap
+                .get(receiver)
+                .and_then(Object::as_str)
+                .ok_or_else(|| Error::runtime("String.get_Chars on non-string reference"))?;
+            let unit = usize::try_from(index.as_i4()?)
+                .ok()
+                .and_then(|i| s.encode_utf16().nth(i))
+                .ok_or_else(|| {
+                    Error::managed(
+                        "System.IndexOutOfRangeException",
+                        "string index out of range",
+                    )
+                })?;
+            Ok(Return(Value::I4(i32::from(unit))))
         }
         ("System.String", "op_Equality") => {
             let a = fmt_value(vm, args.first().unwrap_or(&Value::Null));
