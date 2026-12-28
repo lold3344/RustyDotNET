@@ -22,6 +22,12 @@ use std::rc::Rc;
 #[derive(Clone, Debug)]
 pub struct VmOptions {
     pub max_instructions: u64,
+    pub max_objects: usize,
+    pub max_alloc_bytes: usize,
+    pub max_string_bytes: usize,
+    pub max_array_elements: usize,
+    pub max_call_objects: usize,
+    pub max_call_alloc_bytes: usize,
     pub trace: bool,
 }
 
@@ -29,6 +35,12 @@ impl Default for VmOptions {
     fn default() -> Self {
         VmOptions {
             max_instructions: 10_000_000,
+            max_objects: 1_000_000,
+            max_alloc_bytes: 256 * 1024 * 1024,
+            max_string_bytes: 16 * 1024 * 1024,
+            max_array_elements: 4 * 1024 * 1024,
+            max_call_objects: 100_000,
+            max_call_alloc_bytes: 64 * 1024 * 1024,
             trace: false,
         }
     }
@@ -88,7 +100,14 @@ impl Vm {
         Vm {
             asm,
             types: TypeSpace::new(),
-            heap: Heap::new(),
+            heap: Heap::with_all_limits(
+                opts.max_objects,
+                opts.max_alloc_bytes,
+                opts.max_string_bytes,
+                opts.max_array_elements,
+                opts.max_call_objects,
+                opts.max_call_alloc_bytes,
+            ),
             events: EventLog::new(),
             opts,
             executed: 0,
@@ -284,9 +303,9 @@ impl Vm {
 
     /// Allocate a managed string on the heap and return a reference to it.
     /// Convenience for host hooks that need to hand text back to managed code.
-    pub fn new_string(&mut self, s: impl Into<String>) -> Value {
-        let r = self.heap.alloc(crate::heap::Object::Str(s.into()));
-        Value::Ref(r)
+    pub fn new_string(&mut self, s: impl Into<String>) -> Result<Value> {
+        let r = self.heap.alloc(crate::heap::Object::Str(s.into()))?;
+        Ok(Value::Ref(r))
     }
 
     /// Read a managed string reference back to Rust, if it points at one.
@@ -323,7 +342,7 @@ impl Vm {
         let obj = self.heap.alloc(crate::heap::Object::Instance {
             type_token: crate::md_tables::make_token(crate::md_tables::TableId::TypeDef, td),
             fields: vec![Value::Null; rt.instance_fields.len()],
-        });
+        })?;
         Ok(Some(Value::Ref(obj)))
     }
 
@@ -376,7 +395,7 @@ impl Vm {
         // currently has no way to pass managed arguments); parameterless
         // Main gets none. A non-int return value maps to exit code 0.
         let args: Vec<Value> = if sig.param_count >= 1 {
-            let arr = self.heap.alloc(Object::SzArray(vec![]));
+            let arr = self.heap.alloc(Object::SzArray(vec![]))?;
             vec![Value::Ref(arr)]
         } else {
             vec![]
@@ -728,7 +747,10 @@ impl Vm {
             pending_leave: None,
         };
         self.frames.push(frame);
-        self.exec_frame()
+        self.heap.begin_call();
+        let result = self.exec_frame();
+        self.heap.end_call();
+        result
     }
 
     fn exec_frame(&mut self) -> Result<Value> {
@@ -796,7 +818,7 @@ impl Vm {
                             let exc = self.heap.alloc(Object::Exception {
                                 type_name: ty.clone(),
                                 message: msg.clone(),
-                            });
+                            })?;
                             let f = self.frame()?;
                             f.stack.clear();
                             f.stack.push(Value::Ref(exc));
@@ -1040,7 +1062,7 @@ impl Vm {
                     )));
                 }
                 let s = self.asm.read_user_string(t)?;
-                let r = self.heap.alloc(Object::Str(s));
+                let r = self.heap.alloc(Object::Str(s))?;
                 push!(Value::Ref(r));
                 Ok(Control::Continue)
             }
@@ -1419,7 +1441,7 @@ impl Vm {
                         let obj = self.heap.alloc(Object::Handle {
                             token: 0,
                             fields: Vec::new(),
-                        });
+                        })?;
                         let mut full_args = Vec::with_capacity(args.len() + 1);
                         full_args.push(Value::Ref(obj));
                         full_args.extend(args);
@@ -1445,7 +1467,7 @@ impl Vm {
                 let obj = self.heap.alloc(Object::Instance {
                     type_token: make_token(TableId::TypeDef, td),
                     fields: vec![Value::Null; rt.instance_fields.len()],
-                });
+                })?;
                 let mut ctor_args = Vec::with_capacity(args.len() + 1);
                 ctor_args.push(Value::Ref(obj));
                 ctor_args.extend(args);
@@ -1576,7 +1598,7 @@ impl Vm {
                         let h = self.heap.alloc(Object::Handle {
                             token: t,
                             fields: Vec::new(),
-                        });
+                        })?;
                         self.statics[slot.0] = Value::Ref(h);
                         Value::Ref(h)
                     } else {
@@ -1678,7 +1700,7 @@ impl Vm {
                 // (Vector2[], int[]-of-structs…) hold zeroed ValueTypes, so
                 // `ldelema` + `stfld` writes into a real struct.
                 let zero = self.default_value_of_token(elem_tok).unwrap_or(Value::Null);
-                let r = self.heap.alloc(Object::SzArray(vec![zero; n as usize]));
+                let r = self.heap.alloc(Object::SzArray(vec![zero; n as usize]))?;
                 push!(Value::Ref(r));
                 Ok(Control::Continue)
             }
@@ -1924,7 +1946,7 @@ impl Vm {
                 let r = self.heap.alloc(Object::Boxed {
                     type_token: t,
                     fields,
-                });
+                })?;
                 push!(Value::Ref(r));
                 Ok(Control::Continue)
             }

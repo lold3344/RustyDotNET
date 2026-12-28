@@ -28,12 +28,15 @@ fn print_help() {
          \trun              execute the entry point (Main)\n\
          \tdisasm           dump CIL of every method body (incl. EH clauses)\n\
          \tinfo             PE/CLR header + metadata summary\n\
+         \tversion          source revision and build-tree status\n\
          \thelp             this screen\n\
          \n\
          OPTIONS:\n\
          \t--json           emit NDJSON events: one JSON object per line\n\
          \t--trace          trace every executed instruction (to stderr)\n\
          \t--max-instr N    cap executed instructions (default 10,000,000)\n\
+         \t--max-objects N  cap heap objects (default 1,000,000)\n\
+         \t--max-alloc-bytes N cap cumulative allocation bytes (default 268435456)\n\
          \n\
          EXIT CODES:\n\
          \t0  success (managed exit code is in the `exit` event, not here)\n\
@@ -56,6 +59,8 @@ struct Args {
     json: bool,
     trace: bool,
     max_instr: u64,
+    max_objects: usize,
+    max_alloc_bytes: usize,
 }
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
@@ -64,6 +69,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut json = false;
     let mut trace = false;
     let mut max_instr = 10_000_000u64;
+    let mut max_objects = 1_000_000usize;
+    let mut max_alloc_bytes = 256 * 1024 * 1024;
     let mut i = 0;
     while i < argv.len() {
         let a = &argv[i];
@@ -79,6 +86,20 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             max_instr = raw
                 .parse()
                 .map_err(|_| format!("invalid --max-instr value '{raw}' (expected u64)"))?;
+        } else if a == "--max-objects" || a == "--max-alloc-bytes" {
+            let option = a.clone();
+            i += 1;
+            let raw = argv
+                .get(i)
+                .ok_or_else(|| format!("{option} requires a value"))?;
+            let value = raw
+                .parse::<usize>()
+                .map_err(|_| format!("invalid {option} value '{raw}' (expected usize)"))?;
+            if option == "--max-objects" {
+                max_objects = value;
+            } else {
+                max_alloc_bytes = value;
+            }
         } else if a == "-h" || a == "--help" || a == "help" {
             print_help();
             std::process::exit(0);
@@ -92,13 +113,19 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         i += 1;
     }
     let cmd = cmd.ok_or_else(|| "missing command".to_string())?;
-    let file = file.ok_or_else(|| "missing input file".to_string())?;
+    let file = match file {
+        Some(file) => file,
+        None if cmd == "version" => String::new(),
+        None => return Err("missing input file".to_string()),
+    };
     Ok(Args {
         cmd,
         file,
         json,
         trace,
         max_instr,
+        max_objects,
+        max_alloc_bytes,
     })
 }
 
@@ -116,11 +143,35 @@ fn main() -> ExitCode {
         "run" => run_cmd(&args),
         "disasm" => disasm_cmd(&args),
         "info" => info_cmd(&args),
+        "version" => version_cmd(&args),
         _ => {
             eprintln!("unknown command: {}", args.cmd);
             ExitCode::from(64)
         }
     }
+}
+
+fn version_cmd(a: &Args) -> ExitCode {
+    let revision = env!("RUSTYDOTNET_SOURCE_REVISION");
+    let dirty = env!("RUSTYDOTNET_SOURCE_DIRTY");
+
+    if a.json {
+        println!(
+            "{}",
+            json!({
+                "kind": "provenance",
+                "revision": revision,
+                "dirty": dirty,
+                "package_version": env!("CARGO_PKG_VERSION"),
+            })
+        );
+    } else {
+        println!(
+            "RustyDotNET {} ({revision}; working tree dirty: {dirty})",
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+    ExitCode::SUCCESS
 }
 
 fn load_assembly(a: &Args) -> Result<rustydotnet::assembly::Assembly, ExitCode> {
@@ -149,6 +200,12 @@ fn run_cmd(a: &Args) -> ExitCode {
         asm,
         VmOptions {
             max_instructions: a.max_instr,
+            max_objects: a.max_objects,
+            max_alloc_bytes: a.max_alloc_bytes,
+            max_string_bytes: 16 * 1024 * 1024,
+            max_array_elements: 4 * 1024 * 1024,
+            max_call_objects: 100_000,
+            max_call_alloc_bytes: 64 * 1024 * 1024,
             trace: a.trace,
         },
     );

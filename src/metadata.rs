@@ -615,6 +615,124 @@ impl MetadataFile {
     }
 }
 
+struct LayoutHelper<'a> {
+    row_counts: &'a [u32; TABLE_COUNT],
+    str_wide: bool,
+    guid_wide: bool,
+    blob_wide: bool,
+}
+
+impl<'a> LayoutHelper<'a> {
+    fn table_index_size(&self, table: TableId) -> usize {
+        if self.row_counts[table as usize] >= 0x1_0000 {
+            4
+        } else {
+            2
+        }
+    }
+
+    fn coded_index_size(&self, kind: CodedIndexKind) -> usize {
+        // Find the max rows among target tables.
+        let max_rows = kind
+            .tables()
+            .iter()
+            .map(|t| self.row_counts[*t as usize])
+            .max()
+            .unwrap_or(0);
+        let bits = kind.tag_bits();
+        // index fits in 16 bits if rows < 2^(16 - tag_bits)
+        if max_rows < (1u32 << (16 - bits)) {
+            2
+        } else {
+            4
+        }
+    }
+
+    fn heap_string(&self) -> usize {
+        if self.str_wide { 4 } else { 2 }
+    }
+    fn heap_guid(&self) -> usize {
+        if self.guid_wide { 4 } else { 2 }
+    }
+    fn heap_blob(&self) -> usize {
+        if self.blob_wide { 4 } else { 2 }
+    }
+
+    fn row_size(&self, table: TableId) -> Result<usize> {
+        use CodedIndexKind::*;
+        use TableId::*;
+        let s = self;
+        let ti = |t: TableId| s.table_index_size(t);
+        let ci = |k: CodedIndexKind| s.coded_index_size(k);
+        let hs = s.heap_string();
+        let hg = s.heap_guid();
+        let hb = s.heap_blob();
+
+        Ok(match table {
+            Module => 2 + hs + 3 * hg,
+            TypeRef => ci(ResolutionScope) + 2 * hs,
+            TypeDef => 4 + hs + hs + ci(TypeDefOrRef) + ti(Field) + ti(MethodDef),
+            FieldPtr => ti(Field),
+            Field => 2 + hs + hb,
+            MethodPtr => ti(MethodDef),
+            MethodDef => 4 + 2 + 2 + hs + hb + ti(Param),
+            ParamPtr => ti(Param),
+            Param => 2 + 2 + hs,
+            InterfaceImpl => ti(TypeDef) + ci(TypeDefOrRef),
+            MemberRef => ci(MemberRefParent) + hs + hb,
+            Constant => 2 + ci(HasConstant) + hb,
+            CustomAttribute => ci(HasCustomAttribute) + ci(CustomAttributeType) + hb,
+            FieldMarshal => ci(HasFieldMarshal) + hb,
+            DeclSecurity => 2 + ci(HasDeclSecurity) + hb,
+            ClassLayout => 2 + 4 + ti(TypeDef),
+            FieldLayout => 4 + ti(Field),
+            StandAloneSig => hb,
+            EventMap => ti(TypeDef) + ti(Event),
+            EventPtr => ti(Event),
+            Event => 2 + hs + ci(TypeDefOrRef),
+            PropertyMap => ti(TypeDef) + ti(Property),
+            PropertyPtr => ti(Property),
+            Property => 2 + hs + hb,
+            MethodSemantics => 2 + ti(MethodDef) + ci(HasSemantics),
+            MethodImpl => ti(TypeDef) + ci(MethodDefOrRef) + ci(MethodDefOrRef),
+            ModuleRef => hs,
+            TypeSpec => hb,
+            ImplMap => 2 + ci(MemberForwarded) + hs + ti(ModuleRef),
+            FieldRva => 4 + ti(Field),
+            EncLog => 4 + 4,
+            EncMap => 4,
+            Assembly => 4 + (2 * 4) + 4 + hb + hs + hs,
+            AssemblyProcessor => 4,
+            AssemblyOS => 4 + 4 + 4,
+            AssemblyRef => (2 * 4) + 4 + hb + hs + hs + hb,
+            AssemblyRefProcessor => 4 + ti(AssemblyRef),
+            AssemblyRefOS => 4 + 4 + 4 + ti(AssemblyRef),
+            File => 4 + hs + hb,
+            ExportedType => 4 + 4 + hs + hs + ci(Implementation),
+            ManifestResource => 4 + 4 + hs + ci(Implementation),
+            NestedClass => ti(TypeDef) + ti(TypeDef),
+            GenericParam => 2 + 2 + ci(TypeOrMethodDef) + hs,
+            MethodSpec => ci(MethodDefOrRef) + hb,
+            GenericParamConstraint => ti(GenericParam) + ci(TypeDefOrRef),
+            Document => hb + hg + hb + hg,
+            MethodDebugInformation => ti(Document) + hb,
+            LocalScope => {
+                ti(MethodDef) + ti(ImportScope) + ti(LocalVariable) + ti(LocalConstant) + 4 + 4
+            }
+            LocalVariable => 2 + 2 + hs,
+            LocalConstant => hs + hb,
+            ImportScope => ti(ImportScope) + hb,
+            StateMachineMethod => ti(MethodDef) + ti(MethodDef),
+            CustomDebugInformation => ci(HasCustomDebugInformation) + hg + hb,
+            UserStrings => {
+                return Err(Error::fmt_err(
+                    "#US is a heap, not a metadata table with rows",
+                ));
+            }
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,7 +810,7 @@ mod tests {
                     // truncated stream is fine for the builder
                     .unwrap_or(0)
                     .min(64);
-                t.extend(std::iter::repeat(0u8).take(size));
+                t.extend(std::iter::repeat_n(0u8, size));
             }
             t
         }
@@ -846,123 +964,5 @@ mod tests {
         let md = load_ok(&img);
         // #Strings heap is a single NUL; index 1 is out of range.
         assert!(md.heap_string(&img, 1).is_err());
-    }
-}
-
-struct LayoutHelper<'a> {
-    row_counts: &'a [u32; TABLE_COUNT],
-    str_wide: bool,
-    guid_wide: bool,
-    blob_wide: bool,
-}
-
-impl<'a> LayoutHelper<'a> {
-    fn table_index_size(&self, table: TableId) -> usize {
-        if self.row_counts[table as usize] >= 0x1_0000 {
-            4
-        } else {
-            2
-        }
-    }
-
-    fn coded_index_size(&self, kind: CodedIndexKind) -> usize {
-        // Find the max rows among target tables.
-        let max_rows = kind
-            .tables()
-            .iter()
-            .map(|t| self.row_counts[*t as usize])
-            .max()
-            .unwrap_or(0);
-        let bits = kind.tag_bits();
-        // index fits in 16 bits if rows < 2^(16 - tag_bits)
-        if max_rows < (1u32 << (16 - bits)) {
-            2
-        } else {
-            4
-        }
-    }
-
-    fn heap_string(&self) -> usize {
-        if self.str_wide { 4 } else { 2 }
-    }
-    fn heap_guid(&self) -> usize {
-        if self.guid_wide { 4 } else { 2 }
-    }
-    fn heap_blob(&self) -> usize {
-        if self.blob_wide { 4 } else { 2 }
-    }
-
-    fn row_size(&self, table: TableId) -> Result<usize> {
-        use CodedIndexKind::*;
-        use TableId::*;
-        let s = self;
-        let ti = |t: TableId| s.table_index_size(t);
-        let ci = |k: CodedIndexKind| s.coded_index_size(k);
-        let hs = s.heap_string();
-        let hg = s.heap_guid();
-        let hb = s.heap_blob();
-
-        Ok(match table {
-            Module => 2 + hs + 3 * hg,
-            TypeRef => ci(ResolutionScope) + 2 * hs,
-            TypeDef => 4 + hs + hs + ci(TypeDefOrRef) + ti(Field) + ti(MethodDef),
-            FieldPtr => ti(Field),
-            Field => 2 + hs + hb,
-            MethodPtr => ti(MethodDef),
-            MethodDef => 4 + 2 + 2 + hs + hb + ti(Param),
-            ParamPtr => ti(Param),
-            Param => 2 + 2 + hs,
-            InterfaceImpl => ti(TypeDef) + ci(TypeDefOrRef),
-            MemberRef => ci(MemberRefParent) + hs + hb,
-            Constant => 2 + ci(HasConstant) + hb,
-            CustomAttribute => ci(HasCustomAttribute) + ci(CustomAttributeType) + hb,
-            FieldMarshal => ci(HasFieldMarshal) + hb,
-            DeclSecurity => 2 + ci(HasDeclSecurity) + hb,
-            ClassLayout => 2 + 4 + ti(TypeDef),
-            FieldLayout => 4 + ti(Field),
-            StandAloneSig => hb,
-            EventMap => ti(TypeDef) + ti(Event),
-            EventPtr => ti(Event),
-            Event => 2 + hs + ci(TypeDefOrRef),
-            PropertyMap => ti(TypeDef) + ti(Property),
-            PropertyPtr => ti(Property),
-            Property => 2 + hs + hb,
-            MethodSemantics => 2 + ti(MethodDef) + ci(HasSemantics),
-            MethodImpl => ti(TypeDef) + ci(MethodDefOrRef) + ci(MethodDefOrRef),
-            ModuleRef => hs,
-            TypeSpec => hb,
-            ImplMap => 2 + ci(MemberForwarded) + hs + ti(ModuleRef),
-            FieldRva => 4 + ti(Field),
-            EncLog => 4 + 4,
-            EncMap => 4,
-            Assembly => 4 + (2 * 4) + 4 + hb + hs + hs,
-            AssemblyProcessor => 4,
-            AssemblyOS => 4 + 4 + 4,
-            AssemblyRef => (2 * 4) + 4 + hb + hs + hs + hb,
-            AssemblyRefProcessor => 4 + ti(AssemblyRef),
-            AssemblyRefOS => 4 + 4 + 4 + ti(AssemblyRef),
-            File => 4 + hs + hb,
-            ExportedType => 4 + 4 + hs + hs + ci(Implementation),
-            ManifestResource => 4 + 4 + hs + ci(Implementation),
-            NestedClass => ti(TypeDef) + ti(TypeDef),
-            GenericParam => 2 + 2 + ci(TypeOrMethodDef) + hs,
-            MethodSpec => ci(MethodDefOrRef) + hb,
-            GenericParamConstraint => ti(GenericParam) + ci(TypeDefOrRef),
-            Document => hb + hg + hb + hg,
-            MethodDebugInformation => ti(Document) + hb,
-            LocalScope => {
-                ti(MethodDef) + ti(ImportScope) + ti(LocalVariable) + ti(LocalConstant) + 4 + 4
-            }
-            LocalVariable => 2 + 2 + hs,
-            LocalConstant => hs + hb,
-            ImportScope => ti(ImportScope) + hb,
-            StateMachineMethod => ti(MethodDef) + ti(MethodDef),
-            CustomDebugInformation => ci(HasCustomDebugInformation) + hg + hb,
-            UserStrings => {
-                return Err(Error::fmt_err(
-                    "#US is a heap, not a metadata table with rows",
-                ));
-            }
-        })
     }
 }

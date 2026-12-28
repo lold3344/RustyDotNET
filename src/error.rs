@@ -10,6 +10,7 @@ pub enum ErrorKind {
     Unsupported,
     Runtime,
     ManagedException,
+    ResourceLimit,
 }
 
 #[derive(Debug)]
@@ -23,6 +24,8 @@ pub enum Error {
     Runtime(String),
     /// A managed exception was thrown and not caught.
     ManagedException(ManagedExc),
+    /// A configured VM resource budget was exceeded.
+    ResourceLimit(String),
 }
 
 /// Managed exception details used by `ManagedException` so `catch`/throw can
@@ -65,6 +68,7 @@ impl Error {
             Error::Unsupported(_) => ErrorKind::Unsupported,
             Error::Runtime(_) => ErrorKind::Runtime,
             Error::ManagedException(_) => ErrorKind::ManagedException,
+            Error::ResourceLimit(_) => ErrorKind::ResourceLimit,
         }
     }
 
@@ -81,6 +85,9 @@ impl Error {
             ErrorKind::Unsupported => 3,
             ErrorKind::Runtime => 2,
             ErrorKind::ManagedException => 6,
+            // Resource exhaustion is an engine runtime failure; preserve the
+            // established process exit-code contract.
+            ErrorKind::ResourceLimit => 2,
         }
     }
 }
@@ -105,6 +112,7 @@ impl fmt::Display for Error {
                     m.type_name, m.message
                 )
             }
+            Error::ResourceLimit(m) => write!(f, "resource limit exceeded: {m}"),
         }
     }
 }

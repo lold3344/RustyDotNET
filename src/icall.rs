@@ -97,7 +97,7 @@ pub fn try_invoke(
                 while line.ends_with('\n') || line.ends_with('\r') {
                     line.pop();
                 }
-                let r = vm.heap.alloc(Object::Str(line));
+                let r = vm.heap.alloc(Object::Str(line))?;
                 Ok(Return(Value::Ref(r)))
             } else {
                 Ok(Return(Value::Null))
@@ -112,7 +112,7 @@ pub fn try_invoke(
         }
         ("System.String", "Concat") => {
             let text = args.iter().map(|a| fmt_value(vm, a)).collect::<String>();
-            let r = vm.heap.alloc(Object::Str(text));
+            let r = vm.heap.alloc(Object::Str(text))?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.String", "get_Length") => {
@@ -174,12 +174,12 @@ pub fn try_invoke(
         }
         ("System.String", "ToLower") | ("System.String", "ToLowerInvariant") => {
             let s = fmt_value(vm, args.first().unwrap_or(&Value::Null)).to_lowercase();
-            let r = vm.heap.alloc(Object::Str(s));
+            let r = vm.heap.alloc(Object::Str(s))?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.String", "ToUpper") | ("System.String", "ToUpperInvariant") => {
             let s = fmt_value(vm, args.first().unwrap_or(&Value::Null)).to_uppercase();
-            let r = vm.heap.alloc(Object::Str(s));
+            let r = vm.heap.alloc(Object::Str(s))?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.String", "Contains") => {
@@ -264,13 +264,13 @@ pub fn try_invoke(
             let r = vm.heap.alloc(Object::Handle {
                 token: 0,
                 fields: Vec::new(),
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.Globalization.CultureInfo", "get_Name") => {
             // Culture name of the opaque handle — return a stable invariant
             // name; callers only log or key dictionaries by it.
-            let r = vm.heap.alloc(Object::Str("".into()));
+            let r = vm.heap.alloc(Object::Str("".into()))?;
             Ok(Return(Value::Ref(r)))
         }
         // --- Shader / material lookups (return a placeholder handle) -------
@@ -278,7 +278,7 @@ pub fn try_invoke(
             let r = vm.heap.alloc(Object::Handle {
                 token: 0,
                 fields: Vec::new(),
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         ("UnityEngine.Shader", "PropertyToID") => Ok(Return(Value::I4(0))),
@@ -340,7 +340,7 @@ pub fn try_invoke(
             let r = vm.heap.alloc(Object::Handle {
                 token: 0,
                 fields: Vec::new(),
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         // --- Type helpers ----------------------------------------------------
@@ -349,11 +349,11 @@ pub fn try_invoke(
             let r = vm.heap.alloc(Object::Handle {
                 token: 0,
                 fields: Vec::new(),
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.Type", "get_FullName") => {
-            let r = vm.heap.alloc(Object::Str("System.Object".into()));
+            let r = vm.heap.alloc(Object::Str("System.Object".into()))?;
             Ok(Return(Value::Ref(r)))
         }
         // --- IO path helpers -------------------------------------------------
@@ -365,18 +365,18 @@ pub fn try_invoke(
                 .cloned()
                 .collect::<Vec<_>>()
                 .join("\\");
-            let r = vm.heap.alloc(Object::Str(joined));
+            let r = vm.heap.alloc(Object::Str(joined))?;
             Ok(Return(Value::Ref(r)))
         }
         // --- IO file probes (read-only; writes are host concern) -----------
         ("System.IO.File", "Exists") => Ok(Return(Value::I4(0))),
         ("System.IO.Directory", "Exists") => Ok(Return(Value::I4(0))),
         ("System.IO.File", "ReadAllText") => {
-            let r = vm.heap.alloc(Object::Str(String::new()));
+            let r = vm.heap.alloc(Object::Str(String::new()))?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.IO.File", "ReadAllLines") => {
-            let r = vm.heap.alloc(Object::SzArray(Vec::new()));
+            let r = vm.heap.alloc(Object::SzArray(Vec::new()))?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.IO.File", "WriteAllText")
@@ -397,7 +397,7 @@ pub fn try_invoke(
                 let placeholder = format!("{{{i}}}");
                 result = result.replace(&placeholder, &fmt_value(vm, arg));
             }
-            let r = vm.heap.alloc(Object::Str(result));
+            let r = vm.heap.alloc(Object::Str(result))?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.String", "Join") => {
@@ -411,7 +411,7 @@ pub fn try_invoke(
                 },
                 _ => Vec::new(),
             };
-            let r = vm.heap.alloc(Object::Str(items.join(&sep)));
+            let r = vm.heap.alloc(Object::Str(items.join(&sep)))?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.String", "Substring") => {
@@ -422,25 +422,25 @@ pub fn try_invoke(
                 Some(l) => s.chars().skip(start).take(l).collect(),
                 None => s.chars().skip(start).collect(),
             };
-            let r = vm.heap.alloc(Object::Str(sub));
+            let r = vm.heap.alloc(Object::Str(sub))?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.String", "Replace") => {
             let s = fmt_value(vm, args.first().unwrap_or(&Value::Null));
             let old = fmt_value(vm, args.get(1).unwrap_or(&Value::Null));
             let new = fmt_value(vm, args.get(2).unwrap_or(&Value::Null));
-            let r = vm.heap.alloc(Object::Str(s.replace(&old, &new)));
+            let r = vm.heap.alloc(Object::Str(s.replace(&old, &new)))?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.String", "Trim") => {
             let s = fmt_value(vm, args.first().unwrap_or(&Value::Null));
-            let r = vm.heap.alloc(Object::Str(s.trim().to_owned()));
+            let r = vm.heap.alloc(Object::Str(s.trim().to_owned()))?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.String", "ToCharArray") => {
             let s = fmt_value(vm, args.first().unwrap_or(&Value::Null));
             let chars: Vec<Value> = s.chars().map(|c| Value::I4(c as i32)).collect();
-            let r = vm.heap.alloc(Object::SzArray(chars));
+            let r = vm.heap.alloc(Object::SzArray(chars))?;
             Ok(Return(Value::Ref(r)))
         }
         // --- Activator / reflection stubs ------------------------------------
@@ -448,7 +448,7 @@ pub fn try_invoke(
             let r = vm.heap.alloc(Object::Handle {
                 token: 0,
                 fields: Vec::new(),
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.Math", "Atan2") => match (args.first(), args.get(1)) {
@@ -468,7 +468,7 @@ pub fn try_invoke(
                 let r = vm.heap.alloc(Object::Handle {
                     token: 0,
                     fields: Vec::new(),
-                });
+                })?;
                 Ok(Return(Value::Ref(r)))
             } else {
                 Ok(Void)
@@ -478,7 +478,7 @@ pub fn try_invoke(
             let r = vm.heap.alloc(Object::Handle {
                 token: 0,
                 fields: Vec::new(),
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         // --- UnityEngine runtime state (host answers, VM stays alive) ------
@@ -510,7 +510,7 @@ pub fn try_invoke(
                 let r = vm.heap.alloc(Object::Handle {
                     token: 0,
                     fields: Vec::new(),
-                });
+                })?;
                 Ok(Return(Value::Ref(r)))
             }
         }
@@ -529,14 +529,14 @@ pub fn try_invoke(
         ("System.Reflection.MemberInfo", "get_Name")
         | ("System.Type", "get_Name")
         | ("System.Reflection.MethodBase", "get_Name") => {
-            let r = vm.heap.alloc(Object::Str(String::new()));
+            let r = vm.heap.alloc(Object::Str(String::new()))?;
             Ok(Return(Value::Ref(r)))
         }
         // --- Unity player prefs / input (host-owned settings) --------------
         ("UnityEngine.PlayerPrefs", "GetInt") => Ok(Return(Value::I4(0))),
         ("UnityEngine.PlayerPrefs", "GetFloat") => Ok(Return(Value::R4(0.0))),
         ("UnityEngine.PlayerPrefs", "GetString") => {
-            let r = vm.heap.alloc(Object::Str(String::new()));
+            let r = vm.heap.alloc(Object::Str(String::new()))?;
             Ok(Return(Value::Ref(r)))
         }
         ("UnityEngine.PlayerPrefs", "HasKey") => Ok(Return(Value::I4(0))),
@@ -566,7 +566,7 @@ pub fn try_invoke(
         | ("UnityEngine.GameObject", "GetComponentsInChildren")
         | ("UnityEngine.Component", "GetComponentsInParent")
         | ("UnityEngine.GameObject", "GetComponentsInParent") => {
-            let r = vm.heap.alloc(Object::SzArray(Vec::new()));
+            let r = vm.heap.alloc(Object::SzArray(Vec::new()))?;
             Ok(Return(Value::Ref(r)))
         }
         ("UnityEngine.GameObject", "get_activeSelf")
@@ -585,12 +585,9 @@ pub fn try_invoke(
             };
             let items: Vec<Value> = pieces
                 .into_iter()
-                .map(|piece| {
-                    let r = vm.heap.alloc(Object::Str(piece));
-                    Value::Ref(r)
-                })
-                .collect();
-            let r = vm.heap.alloc(Object::SzArray(items));
+                .map(|piece| vm.heap.alloc(Object::Str(piece)).map(Value::Ref))
+                .collect::<Result<Vec<_>>>()?;
+            let r = vm.heap.alloc(Object::SzArray(items))?;
             Ok(Return(Value::Ref(r)))
         }
         ("UnityEngine.PlayerPrefs", "SetInt")
@@ -598,7 +595,7 @@ pub fn try_invoke(
         | ("UnityEngine.PlayerPrefs", "SetString")
         | ("UnityEngine.PlayerPrefs", "Save") => Ok(Void),
         ("UnityEngine.Input", "GetJoystickNames") => {
-            let r = vm.heap.alloc(Object::SzArray(Vec::new()));
+            let r = vm.heap.alloc(Object::SzArray(Vec::new()))?;
             Ok(Return(Value::Ref(r)))
         }
         ("UnityEngine.Input", "get_mousePresent") | ("UnityEngine.Input", "get_anyKey") => {
@@ -608,12 +605,12 @@ pub fn try_invoke(
         ("UnityEngine.Application", "get_dataPath")
         | ("UnityEngine.Application", "get_persistentDataPath")
         | ("UnityEngine.Application", "get_streamingAssetsPath") => {
-            let r = vm.heap.alloc(Object::Str(String::new()));
+            let r = vm.heap.alloc(Object::Str(String::new()))?;
             Ok(Return(Value::Ref(r)))
         }
         ("UnityEngine.Application", "get_version")
         | ("UnityEngine.Application", "get_productName") => {
-            let r = vm.heap.alloc(Object::Str(String::new()));
+            let r = vm.heap.alloc(Object::Str(String::new()))?;
             Ok(Return(Value::Ref(r)))
         }
         // RectTransform / Transform setters: layout is host-side; the VM
@@ -631,7 +628,7 @@ pub fn try_invoke(
             let r = vm.heap.alloc(Object::Boxed {
                 type_token: 0,
                 fields: vec![Value::R4(0.0); 4],
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         // --- Delegates / events (opaque, host drives invocation) -----------
@@ -639,7 +636,7 @@ pub fn try_invoke(
             let r = vm.heap.alloc(Object::Handle {
                 token: 0,
                 fields: Vec::new(),
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.Delegate", "Combine") | ("System.Delegate", "Remove") => {
@@ -656,14 +653,14 @@ pub fn try_invoke(
             let r = vm.heap.alloc(Object::Handle {
                 token: 0,
                 fields: Vec::new(),
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         ("UnityEngine.UI.GraphicRegistry", "get_instance") => {
             let r = vm.heap.alloc(Object::Handle {
                 token: 0,
                 fields: Vec::new(),
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         // Graphic/MaskableGraphic: TMP subclasses these. Their methods are
@@ -678,14 +675,14 @@ pub fn try_invoke(
             let r = vm.heap.alloc(Object::Handle {
                 token: 0,
                 fields: Vec::new(),
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         ("UnityEngine.UI.Graphic", "get_canvasRenderer") => {
             let r = vm.heap.alloc(Object::Handle {
                 token: 0,
                 fields: Vec::new(),
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         ("UnityEngine.UI.Graphic", "get_material") | ("UnityEngine.UI.Graphic", "set_material") => {
@@ -693,7 +690,7 @@ pub fn try_invoke(
                 let r = vm.heap.alloc(Object::Handle {
                     token: 0,
                     fields: Vec::new(),
-                });
+                })?;
                 return Ok(Return(Value::Ref(r)));
             }
             Ok(Void)
@@ -708,7 +705,7 @@ pub fn try_invoke(
                 let r = vm.heap.alloc(Object::Handle {
                     token: 0,
                     fields: Vec::new(),
-                });
+                })?;
                 return Ok(Return(Value::Ref(r)));
             }
             Ok(Void)
@@ -723,7 +720,7 @@ pub fn try_invoke(
             let r = vm.heap.alloc(Object::Handle {
                 token: 0,
                 fields: Vec::new(),
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         ("UnityEngine.UI.CanvasUpdateRegistry", "IsRebuildingLayout")
@@ -776,7 +773,7 @@ pub fn try_invoke(
             let r = vm.heap.alloc(Object::Handle {
                 token: 0,
                 fields: Vec::new(),
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.Linq.Enumerable", "Any") | ("System.Linq.Enumerable", "Contains") => {
@@ -798,7 +795,7 @@ pub fn try_invoke(
             let r = vm.heap.alloc(Object::Handle {
                 token: 0,
                 fields: Vec::new(),
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         _ if declaring.starts_with("System.Collections.Generic.ICollection`1<")
@@ -821,7 +818,7 @@ pub fn try_invoke(
         | ("System.Type", "GetMethods")
         | ("System.Type", "GetMembers") => {
             // Return an empty array — the caller iterates over zero fields.
-            let r = vm.heap.alloc(Object::SzArray(Vec::new()));
+            let r = vm.heap.alloc(Object::SzArray(Vec::new()))?;
             Ok(Return(Value::Ref(r)))
         }
         ("System.Type", "GetField")
@@ -830,7 +827,7 @@ pub fn try_invoke(
         // List<T>::ToArray — return an empty array (the list's contents are
         // opaque to the icall layer; callers iterate the result).
         _ if declaring.starts_with("System.Collections.Generic.List`1<") && name == "ToArray" => {
-            let r = vm.heap.alloc(Object::SzArray(Vec::new()));
+            let r = vm.heap.alloc(Object::SzArray(Vec::new()))?;
             Ok(Return(Value::Ref(r)))
         }
         // --- Opaque TypeSpec generics (unparseable generic instantiation) --
@@ -841,7 +838,7 @@ pub fn try_invoke(
                 let r = vm.heap.alloc(Object::Handle {
                     token: 0,
                     fields: Vec::new(),
-                });
+                })?;
                 Ok(Return(Value::Ref(r)))
             }
             "get_Count" => Ok(Return(Value::I4(0))),
@@ -915,7 +912,7 @@ pub fn try_invoke(
             let r = vm.heap.alloc(Object::Boxed {
                 type_token: 0,
                 fields: vec![Value::R4(0.0); 4],
-            });
+            })?;
             Ok(Return(Value::Ref(r)))
         }
         // --- KSP event system (EventData<T> in Assembly-CSharp) ------------
@@ -938,7 +935,7 @@ pub fn try_invoke(
                 let r = vm.heap.alloc(Object::Handle {
                     token: 0,
                     fields: Vec::new(),
-                });
+                })?;
                 Ok(Return(Value::Ref(r)))
             }
             _ => Ok(NotAnIcall),
@@ -953,7 +950,7 @@ pub fn try_invoke(
                 let r = vm.heap.alloc(Object::Handle {
                     token: 0,
                     fields: Vec::new(),
-                });
+                })?;
                 Ok(Return(Value::Ref(r)))
             }
             _ => Ok(NotAnIcall),
