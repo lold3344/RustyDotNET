@@ -200,6 +200,28 @@ impl Heap {
         Ok(())
     }
 
+    /// Allocate an array after checking its declared length and all active
+    /// budgets, before allocating the backing vector.
+    pub fn alloc_array_with_len(&mut self, len: usize, value: Value) -> Result<ObjRef> {
+        if len > self.max_array_elements {
+            return Err(Error::ResourceLimit(format!(
+                "array element limit exceeded ({len} > {})",
+                self.max_array_elements
+            )));
+        }
+        let bytes = len
+            .checked_mul(std::mem::size_of::<Value>())
+            .and_then(|payload| std::mem::size_of::<Object>().checked_add(payload))
+            .ok_or_else(|| Error::ResourceLimit("allocation size overflow".into()))?;
+        self.check_allocation(bytes)?;
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(len)
+            .map_err(|_| Error::ResourceLimit("unable to reserve array elements".into()))?;
+        values.resize(len, value);
+        self.alloc(Object::SzArray(values))
+    }
+
     pub fn alloc(&mut self, obj: Object) -> Result<ObjRef> {
         let count = self.objects.len().saturating_sub(1);
         if count >= self.max_objects {
@@ -360,6 +382,48 @@ mod budget_tests {
     }
 
     #[test]
+    fn zero_and_exact_allocation_budgets_are_enforced() {
+        let object_bytes = std::mem::size_of::<Object>() + 3;
+        let mut zero_objects = Heap::with_limits(0, usize::MAX);
+        assert!(matches!(
+            zero_objects.alloc(Object::Str("x".into())),
+            Err(Error::ResourceLimit(_))
+        ));
+
+        let mut zero_bytes = Heap::with_limits(1, 0);
+        assert!(matches!(
+            zero_bytes.alloc(Object::Str(String::new())),
+            Err(Error::ResourceLimit(_))
+        ));
+
+        let mut exact = Heap::with_limits(1, object_bytes);
+        exact.alloc(Object::Str("abc".into())).unwrap();
+        assert_eq!(exact.allocated_bytes(), object_bytes);
+        assert!(matches!(
+            exact.alloc(Object::Str(String::new())),
+            Err(Error::ResourceLimit(_))
+        ));
+    }
+
+    #[test]
+    fn per_call_object_and_byte_limits_are_independent() {
+        let mut object_limited = Heap::with_all_limits(8, 4096, 4096, 16, 1, 4096);
+        object_limited.begin_call();
+        object_limited.alloc(Object::Str(String::new())).unwrap();
+        assert!(matches!(
+            object_limited.alloc(Object::Str(String::new())),
+            Err(Error::ResourceLimit(_))
+        ));
+
+        let mut byte_limited = Heap::with_all_limits(8, 4096, 4096, 16, 8, 1);
+        byte_limited.begin_call();
+        assert!(matches!(
+            byte_limited.alloc(Object::Str(String::new())),
+            Err(Error::ResourceLimit(_))
+        ));
+    }
+
+    #[test]
     fn field_growth_obeys_global_and_per_call_budgets_atomically() {
         let mut h = Heap::with_all_limits(4, 4096, 4096, 16, 4, 16);
         let obj = h
@@ -387,13 +451,32 @@ mod budget_tests {
     }
 
     #[test]
-    fn huge_array_size_overflow_is_rejected_without_mutation() {
-        let mut h = Heap::with_limits(10, usize::MAX);
-        let before = h.objects.len();
+    fn oversized_array_is_rejected_without_mutation_before_reserving_elements() {
+        let mut h = Heap::with_all_limits(10, usize::MAX, usize::MAX, usize::MAX, 10, usize::MAX);
+        let before_objects = h.objects.len();
+        let before_bytes = h.allocated_bytes();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            h.alloc(Object::SzArray(Vec::new()))
+            h.alloc_array_with_len(usize::MAX, Value::Null)
         }));
         assert!(result.is_ok());
-        assert_eq!(h.objects.len(), before + 1);
+        assert!(matches!(result.unwrap(), Err(Error::ResourceLimit(_))));
+        assert_eq!(h.objects.len(), before_objects);
+        assert_eq!(h.allocated_bytes(), before_bytes);
+    }
+
+    #[test]
+    fn cumulative_per_call_byte_limit_rejects_after_success_without_mutation() {
+        let one = std::mem::size_of::<Object>() + 3;
+        let mut h = Heap::with_all_limits(4, 4096, 4096, 16, 4, one + 1);
+        h.begin_call();
+        h.alloc(Object::Str("abc".into())).unwrap();
+        let before_objects = h.objects.len();
+        let before_bytes = h.allocated_bytes();
+        assert!(matches!(
+            h.alloc(Object::Str("xy".into())),
+            Err(Error::ResourceLimit(_))
+        ));
+        assert_eq!(h.objects.len(), before_objects);
+        assert_eq!(h.allocated_bytes(), before_bytes);
     }
 }

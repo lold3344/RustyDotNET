@@ -793,6 +793,31 @@ impl Vm {
             }
             let control = match control {
                 Ok(c) => c,
+                Err(Error::Unsupported(operation)) => {
+                    let method_rid = self.frames.last().map(|f| f.method_rid);
+                    let method_name = method_rid
+                        .and_then(|rid| self.asm.md.methoddef_row(&self.asm.pe, rid).ok())
+                        .map(|row| row.name);
+                    let declaring_type = method_rid
+                        .and_then(|rid| self.asm.typedef_of_method(rid))
+                        .and_then(|rid| self.asm.md.typedef_row(&self.asm.pe, rid).ok())
+                        .map(|row| {
+                            if row.namespace.is_empty() {
+                                row.name
+                            } else {
+                                format!("{}.{}", row.namespace, row.name)
+                            }
+                        });
+                    return Err(Error::unsupported_operation(
+                        operation,
+                        self.asm.name.clone(),
+                        declaring_type,
+                        method_name,
+                        method_rid,
+                        Some(instr.op),
+                        Some(instr.offset),
+                    ));
+                }
                 Err(e) => {
                     // Exception dispatch: if the error is a managed exception,
                     // search the current frame's EH clauses for a handler
@@ -1700,7 +1725,7 @@ impl Vm {
                 // (Vector2[], int[]-of-structs…) hold zeroed ValueTypes, so
                 // `ldelema` + `stfld` writes into a real struct.
                 let zero = self.default_value_of_token(elem_tok).unwrap_or(Value::Null);
-                let r = self.heap.alloc(Object::SzArray(vec![zero; n as usize]))?;
+                let r = self.heap.alloc_array_with_len(n as usize, zero)?;
                 push!(Value::Ref(r));
                 Ok(Control::Continue)
             }

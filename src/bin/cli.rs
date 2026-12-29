@@ -291,6 +291,31 @@ fn emit_err(e: &rustydotnet::Error, json_mode: bool) {
                     json!({"kind":"exception","type":m.type_name,"message":m.message})
                 );
             }
+            rustydotnet::Error::UnsupportedOperation {
+                operation,
+                assembly,
+                declaring_type,
+                method_name,
+                method_rid,
+                opcode,
+                il_offset,
+            } => {
+                println!(
+                    "{}",
+                    json!({
+                        "kind": "error",
+                        "category": "Unsupported",
+                        "message": e.to_string(),
+                        "operation": operation,
+                        "assembly": assembly,
+                        "declaring_type": declaring_type,
+                        "method_name": method_name,
+                        "method_rid": method_rid,
+                        "opcode": opcode.map(|op| format!("{op:?}")),
+                        "il_offset": il_offset,
+                    })
+                );
+            }
             other => {
                 println!(
                     "{}",

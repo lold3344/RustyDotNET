@@ -122,7 +122,23 @@ impl MetadataFile {
                     "stream {name} (offset 0x{offset:X}, size 0x{size:X}) out of range"
                 )));
             }
+            if streams_info.contains_key(&name) {
+                return Err(Error::fmt_err(format!("duplicate stream name {name}")));
+            }
             streams_info.insert(name, (offset, size));
+        }
+        let mut spans: Vec<(usize, usize, &str)> = streams_info
+            .iter()
+            .map(|(name, &(start, size))| (start, start + size, name.as_str()))
+            .collect();
+        spans.sort_unstable_by_key(|span| span.0);
+        for pair in spans.windows(2) {
+            if pair[0].1 > pair[1].0 {
+                return Err(Error::fmt_err(format!(
+                    "metadata streams {} and {} overlap",
+                    pair[0].2, pair[1].2
+                )));
+            }
         }
 
         let get =
@@ -357,9 +373,13 @@ impl MetadataFile {
         }
         let off =
             self.heap_entry_offset(self.strings_offset, self.strings_size, index, "#Strings")?;
+        let heap_end = self
+            .strings_offset
+            .checked_add(self.strings_size)
+            .ok_or_else(|| Error::fmt_err("#Strings heap range overflows"))?;
         let bytes = pe
             .data
-            .get(off..)
+            .get(off..heap_end)
             .ok_or_else(|| Error::fmt_err("#Strings heap outside file"))?;
         let end = bytes
             .iter()

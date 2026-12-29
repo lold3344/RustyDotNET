@@ -2,3 +2,7 @@
 /tests/*
 !/tests/
 !/tests/cli_version.rs
+!/tests/parser_hostile.rs
+!/tests/embedded_copy_drift.rs
+!/tests/d03_hostile_corpus.rs
+!/tests/unsupported_context.rs

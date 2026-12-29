@@ -53,6 +53,9 @@ impl PeImage {
         }
         c.seek(0x3C);
         let pe_offset = c.read_u32()? as usize;
+        if pe_offset < 0x40 {
+            return Err(Error::fmt_err("PE header overlaps DOS header"));
+        }
 
         let mut c = Cursor::new(&data, pe_offset);
         let sig = c.read_u32()?;
@@ -78,6 +81,13 @@ impl PeImage {
         // Optional header
         let opt_start = c.pos();
         let magic = c.read_u16()?;
+        if opt_header_size < 2 {
+            return Err(Error::fmt_err("optional header is too small"));
+        }
+        let opt_end = opt_start
+            .checked_add(opt_header_size)
+            .filter(|&end| end <= data.len())
+            .ok_or_else(|| Error::fmt_err("optional header out of range"))?;
         let (is_pe32_plus, num_dirs, image_base) = match magic {
             0x10B => {
                 c.seek(opt_start + 28);
@@ -101,11 +111,18 @@ impl PeImage {
         };
 
         // Data directories start after the fixed optional header part.
-        let dirs_offset = opt_start + if is_pe32_plus { 112 } else { 96 };
+        let dirs_offset = opt_start
+            .checked_add(if is_pe32_plus { 112 } else { 96 })
+            .ok_or_else(|| Error::fmt_err("data directory offset overflows"))?;
+        if dirs_offset > opt_end {
+            return Err(Error::fmt_err(
+                "optional header is too small for data directories",
+            ));
+        }
         c.seek(dirs_offset);
         let mut dirs: Vec<(u32, u32)> = Vec::new(); // (rva, size)
         for _ in 0..num_dirs.max(DIRECTORY_ENTRY_COM_DESCRIPTOR + 1) {
-            if c.pos() + 8 > opt_start + opt_header_size {
+            if c.pos().checked_add(8).is_none_or(|end| end > opt_end) {
                 break;
             }
             let rva = c.read_u32()?;
@@ -131,10 +148,18 @@ impl PeImage {
         };
 
         // Sections
-        let sections_offset = opt_start + opt_header_size;
+        let sections_offset = opt_end;
+        let sections_end = opt_end
+            .checked_add(
+                num_sections
+                    .checked_mul(40)
+                    .ok_or_else(|| Error::fmt_err("section table size overflows address space"))?,
+            )
+            .filter(|&end| end <= data.len())
+            .ok_or_else(|| Error::fmt_err("section table out of range"))?;
         let mut sections = Vec::with_capacity(num_sections);
-        for i in 0..num_sections {
-            let mut sc = Cursor::new(&data, sections_offset + i * 40);
+        for section_offset in (sections_offset..sections_end).step_by(40) {
+            let mut sc = Cursor::new(&data, section_offset);
             let name_bytes = sc.read_bytes(8)?;
             let name = name_bytes
                 .iter()
@@ -152,6 +177,33 @@ impl PeImage {
                 raw_size,
                 raw_offset,
             });
+        }
+
+        // Reject ambiguous section maps before RVA lookup. PE section order is
+        // ascending by RVA and raw ranges must not overlap.
+        let mut previous_rva_end = 0u32;
+        let mut raw_ranges = Vec::with_capacity(num_sections);
+        for section in &sections {
+            let rva_span = section.virtual_size.max(section.raw_size);
+            let rva_end = section
+                .virtual_address
+                .checked_add(rva_span)
+                .ok_or_else(|| Error::fmt_err("section RVA range overflows"))?;
+            if section.virtual_address < previous_rva_end {
+                return Err(Error::fmt_err("sections overlap or are out of RVA order"));
+            }
+            previous_rva_end = rva_end;
+            let raw_end = (section.raw_offset as usize)
+                .checked_add(section.raw_size as usize)
+                .filter(|&end| end <= data.len())
+                .ok_or_else(|| Error::fmt_err("section raw data out of range"))?;
+            if section.raw_size > 0 {
+                raw_ranges.push((section.raw_offset as usize, raw_end));
+            }
+        }
+        raw_ranges.sort_unstable();
+        if raw_ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+            return Err(Error::fmt_err("section raw data ranges overlap"));
         }
 
         // CLI header
